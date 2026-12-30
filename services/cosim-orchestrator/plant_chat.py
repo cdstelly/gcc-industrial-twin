@@ -140,13 +140,13 @@ async def _try_lmstudio(
     messages.append({"role": "user", "content": question})
 
     try:
-        async with httpx.AsyncClient(timeout=65.0) as client:
+        async with httpx.AsyncClient(timeout=75.0) as client:
             resp = await client.post(
                 f"{base_url}/chat/completions",
                 json={
                     "model": model_id,
                     "temperature": 0.2,
-                    "max_tokens": 900,
+                    "max_tokens": 1600,
                     "messages": messages,
                 },
             )
@@ -234,7 +234,6 @@ def _deterministic_answer(
                     f"\n- Native FMI 2.0 FMU (`VPS5HeaterCDU.fmu`): Coil `{heater['coil_out_f']}°F`, "
                     f"Tube Skin `{heater['tube_skin_f']}°F`, Duty `{heater['duty_mw']} MW`, Eff `{heater['thermal_eff']*100:.1f}%`"
                 )
-                actions.append({"type": "open_camera", "feed_id": "CAM-VPS5-HEATER"})
             return (
                 f"**{uid}** is currently **{u['status']}** (SimTime `{clk.get('sim_hours', 0):.2f} h`):\n"
                 f"- Throughput: **{u['flow_bpcd']:,.0f} BPCD**\n"
@@ -249,7 +248,6 @@ def _deterministic_answer(
         for zk, z in zb.items():
             h_str = f"HH in **{z['hours_to_hh_90']}h**" if z.get("hours_to_hh_90") is not None else (f"LL in **{z['hours_to_ll_15']}h**" if z.get("hours_to_ll_15") is not None else "Balanced")
             lines.append(f"- **{zk}** ({z['tank_count']} tanks): `{z['fill_pct']}%` (`{z['volume_mmbbl']} / {z['capacity_mmbbl']} MMBBL`), net `{z['net_flow_bpcd']:+,.0f} BPCD` → {h_str}")
-        actions.append({"type": "open_camera", "feed_id": "CAM-CRUDE-WALK"})
         return f"**182 OSM Storage Tanks — Live Zone Ullage (Mass Closure Err `{util.get('mass_closure_err_pct')}%`):**\n" + "\n".join(lines), actions
 
     # 5. Pipes / hydraulics / valves / pressure drop
@@ -275,7 +273,6 @@ def _deterministic_answer(
 
     # 7. Plume / flare / wind / Warp
     if any(k in ql for k in ("plume", "flare", "wind", "warp", "dispersion", "emission")):
-        actions.append({"type": "open_camera", "feed_id": "CAM-FLARE-IR"})
         return (
             f"**NVIDIA Warp 1.20 3D Advection-Diffusion Plume ({plume.get('device', 'cpu')}, `{plume.get('kernel_us')} µs`):**\n"
             f"- Flare Relief (`FL-MAIN`): `{util.get('flare_mscfh')} MSCFH`\n"

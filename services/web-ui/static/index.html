@@ -9,15 +9,15 @@
 <body>
   <div id="canvas-3d"></div>
 
-  <header class="topbar">
+  <header class="topbar" id="topbar">
     <div class="brand">
-      <span class="badge-ind">INDUSTRIAL CO-SIM</span>
-      <span class="brand-title">Motiva Port Arthur · 656k BPCD</span>
-      <span id="solver-badges" class="solver-badges">Loading solvers…</span>
+      <span class="badge-ind">INDUSTRIAL</span>
+      <span class="brand-title">Motiva Port Arthur</span>
+      <span id="solver-badges" class="solver-pill" title="Active industrial physics solvers">5 Solvers</span>
     </div>
 
     <div class="clock-bar">
-      <span class="clock-readout" id="sim-clock-readout">0.00 h · 60x</span>
+      <span class="clock-readout" id="sim-clock-readout" title="Simulated elapsed time & timescale">0.00h · 60x</span>
       <div class="speed-group" id="speed-buttons">
         <button data-speed="0" title="Pause simulation">⏸</button>
         <button data-speed="1">1x</button>
@@ -27,19 +27,29 @@
         <button data-speed="1440">1440x</button>
         <button data-speed="3600">3600x</button>
       </div>
-      <button id="btn-step-1h" class="btn-subtle" title="Advance exactly 1 simulated hour">+1h Step</button>
-      <button id="btn-reset" class="btn-subtle" title="Reset clock & inventories">Reset</button>
+      <button id="btn-step-1h" class="btn-subtle nowrap" title="Advance exactly 1 simulated hour">+1h</button>
+      <button id="btn-reset" class="btn-subtle nowrap" title="Reset clock & inventories">↺</button>
     </div>
 
     <div class="top-actions">
-      <button id="btn-toggle-cams" class="btn-accent active" title="Toggle clickable 3D camera & sensor beacons">📷 Cams</button>
-      <button id="btn-alarm-cue" class="btn-subtle" title="Jump to highest-priority alarm camera">🚨 Cue Cam</button>
-      <button id="btn-toggle-chat" class="btn-accent" title="Open Plant Operations Copilot Chat & MCP Info">💬 Plant Chat</button>
-      <button id="btn-toggle-plume" class="btn-accent active">☁ Plume</button>
-      <button id="btn-toggle-sat" class="btn-subtle active">🛰 Sat</button>
-      <button id="btn-export-usd" class="btn-subtle">⬇ USD</button>
+      <button id="btn-toggle-cams" class="btn-accent active nowrap" title="Toggle 3D camera & sensor beacons">📷 Cams</button>
+      <button id="btn-alarm-cue" class="btn-subtle nowrap" title="Jump to highest-priority alarm camera">🚨 Cue</button>
+      <button id="btn-toggle-chat" class="btn-accent nowrap" title="Open Plant Operations Copilot Chat">💬 Chat</button>
+      <span class="tb-sep"></span>
+      <button id="btn-toggle-plume" class="btn-subtle active nowrap" title="Toggle 3D Warp flare plume">☁</button>
+      <button id="btn-toggle-sat" class="btn-subtle active nowrap" title="Toggle satellite basemap">🛰</button>
+      <button id="btn-export-usd" class="btn-subtle nowrap" title="Download OpenUSD SimReady .usda stage">⬇ USD</button>
     </div>
   </header>
+
+  <!-- Floating Top-Center Selected Unit / Tank Inspector -->
+  <div id="inspector-card" class="inspector-float" style="display:none;">
+    <div class="insp-head">
+      <strong id="inspector-title">Inspector</strong>
+      <button id="btn-close-inspector" class="btn-subtle btn-xs" title="Close inspector">✕</button>
+    </div>
+    <div id="inspector-body" class="insp-body"></div>
+  </div>
 
   <aside class="panel panel-left">
     <section class="card">
@@ -92,9 +102,9 @@
         <strong id="lbl-wind-dir">155°</strong>
         <input id="sl-wind-dir" type="range" min="0" max="355" step="5" value="155" />
       </label>
-      <button id="btn-calibrate" class="btn-accent full-w">⚡ Calibrate Hydraulics + Heater (Warp wp.Tape)</button>
-      <label class="btn-subtle full-w file-btn">
-        📄 Upload Historian CSV (`flow_kg_s,dp_bar,…`)
+      <button id="btn-calibrate" class="btn-accent full-w">⚡ Calibrate Hydraulics + Heater</button>
+      <label class="btn-subtle full-w file-btn" title="CSV columns: flow_kg_s, dp_bar (optional: duty_mw, coil_out_k, tube_skin_k)">
+        📄 Upload Historian CSV
         <input id="input-csv" type="file" accept=".csv,text/csv" style="display:none;" />
       </label>
       <div id="calib-result" class="note-box"></div>
@@ -102,8 +112,14 @@
   </aside>
 
   <aside class="panel panel-right">
-    <section class="card">
-      <h3>182 OSM Tanks · Zone Ullage Horizons</h3>
+    <div class="right-tabs" id="right-tabs">
+      <button data-tab="overview" class="active">Overview</button>
+      <button data-tab="hydraulics">Hydraulics</button>
+      <button data-tab="cams" id="tab-btn-cams">Cams & IIoT</button>
+    </div>
+
+    <section class="card" data-rtab="overview">
+      <h3>182 OSM Tanks · Zone Ullage</h3>
       <table class="data-table">
         <thead>
           <tr><th>Zone</th><th>Fill</th><th>Net BPCD</th><th>Horizon</th></tr>
@@ -112,8 +128,25 @@
       </table>
     </section>
 
-    <section class="card">
-      <h3>pandapipes Trunk Hydraulics (Darcy-Weisbach)</h3>
+    <section class="card" data-rtab="overview hydraulics">
+      <div class="card-head-row">
+        <h3>Live Trends</h3>
+        <div class="trend-legend">
+          <span class="leg-chip leg-crude">Crude%</span>
+          <span class="leg-chip leg-export">Export%</span>
+          <span class="leg-chip leg-skin">Skin°F</span>
+        </div>
+      </div>
+      <canvas id="trend-canvas" width="310" height="92"></canvas>
+    </section>
+
+    <section class="card" data-rtab="overview hydraulics">
+      <h3>FMPy FMU · Steam · Warp Plume</h3>
+      <div id="physics-cards" class="mini-grid"></div>
+    </section>
+
+    <section class="card" data-rtab="hydraulics" style="display:none;">
+      <h3>pandapipes Trunks (Darcy-Weisbach)</h3>
       <table class="data-table">
         <thead>
           <tr><th>Trunk</th><th>ΔP bar</th><th>ṁ kg/s</th><th>v m/s</th></tr>
@@ -122,36 +155,23 @@
       </table>
     </section>
 
-    <section class="card">
-      <h3>Live Trends (Crude % · Export % · VPS-5 Skin °F)</h3>
-      <canvas id="trend-canvas" width="320" height="86"></canvas>
-    </section>
-
-    <section class="card">
-      <h3>FMPy Native FMU · Steam · Warp Plume</h3>
-      <div id="physics-cards" class="mini-grid"></div>
-    </section>
-
-    <section class="card">
+    <section class="card" data-rtab="cams" style="display:none;">
       <h3>Spatial Cameras & IIoT Edge Feeds</h3>
       <div id="feeds-list" class="feeds-list"></div>
-    </section>
-
-    <section class="card" id="inspector-card" style="display:none;">
-      <h3 id="inspector-title">Inspector</h3>
-      <div id="inspector-body" class="note-box"></div>
     </section>
   </aside>
 
   <!-- Live Camera / FLIR / Sensor Pop-Over Modal -->
   <div id="camera-modal" class="cam-modal" style="display:none;">
-    <div class="cam-head">
-      <div>
-        <span id="cam-badge" class="badge-ind">LIVE FLIR</span>
-        <strong id="cam-title">Camera Feed</strong>
-        <div id="cam-mount" class="cam-sub"></div>
+    <div class="cam-head cam-drag-handle" id="cam-drag-handle" title="Drag to reposition">
+      <div class="cam-title-wrap">
+        <div class="cam-title-row">
+          <span id="cam-badge" class="badge-ind nowrap">LIVE FLIR</span>
+          <strong id="cam-title" class="ellipsis">Camera Feed</strong>
+        </div>
+        <div id="cam-mount" class="cam-sub ellipsis"></div>
       </div>
-      <button id="btn-close-cam" class="btn-subtle">✕</button>
+      <button id="btn-close-cam" class="btn-subtle btn-xs">✕</button>
     </div>
     <div class="cam-stage">
       <video id="cam-video" autoplay loop muted playsinline style="display:none;"></video>
@@ -163,31 +183,33 @@
   <!-- Conversational Plant Operations Copilot + MCP Drawer -->
   <div id="chat-drawer" class="chat-drawer" style="display:none;">
     <div class="cam-head">
-      <div>
-        <span class="badge-ind">MCP + COPILOT</span>
-        <strong>Plant Operations Chat</strong>
-        <div class="cam-sub">
+      <div class="cam-title-wrap">
+        <div class="cam-title-row">
+          <span class="badge-ind nowrap">COPILOT</span>
+          <strong class="ellipsis">Plant Operations Chat</strong>
+        </div>
+        <div class="cam-sub ellipsis">
           <span id="llm-status-badge" class="llm-status">Checking LM Studio…</span>
-          · MCP: <code>:8096/mcp</code>
+          · <code>MCP :8096</code>
         </div>
       </div>
-      <div style="display:flex;gap:4px;">
-        <button id="btn-clear-chat" class="btn-subtle" title="Clear conversation">Clear</button>
-        <button id="btn-close-chat" class="btn-subtle">✕</button>
+      <div style="display:flex;gap:4px;flex-shrink:0;">
+        <button id="btn-clear-chat" class="btn-subtle btn-xs" title="Clear conversation">Clear</button>
+        <button id="btn-close-chat" class="btn-subtle btn-xs">✕</button>
       </div>
     </div>
     <div id="chat-messages" class="chat-messages">
-      <div class="msg msg-bot">Ask anything about Motiva Port Arthur — live tanks, <code>VPS-5</code> heater FMU, <code>pandapipes</code> ΔP, ullage horizons, Modbus/OPC-UA audit, Warp plume, or ask to open any FLIR/CCTV camera.</div>
+      <div class="msg msg-bot"><div class="msg-md"><p class="md-p">Ask anything about Motiva Port Arthur — live tanks, <code>VPS-5</code> heater FMU, <code>pandapipes</code> ΔP, ullage horizons, Modbus/OPC-UA audit, Warp plume, or ask to open any FLIR/CCTV camera.</p></div></div>
     </div>
     <div class="chat-chips">
-      <button data-q="What are our tank ullage horizons and any risks right now?">Ullage</button>
+      <button data-q="Give me a markdown table of the 5 tank zones with Fill %, Net BPCD, and Horizon.">Ullage Table</button>
       <button data-q="Inspect VPS-5 status, fired duty, and heater tube skin">VPS-5</button>
       <button data-q="Open the flare IR camera and summarize the current plume">Flare Cam</button>
       <button data-q="Check recent Modbus and OPC-UA audit events">OT Audit</button>
     </div>
     <form id="chat-form" class="chat-form">
-      <input id="chat-input" type="text" placeholder="Ask LM Studio about tanks, valves, tags, history, cameras…" autocomplete="off" />
-      <button id="chat-send-btn" type="submit" class="btn-accent">Send</button>
+      <input id="chat-input" type="text" placeholder="Ask about tanks, VPS-5, pipes, cameras…" autocomplete="off" />
+      <button id="chat-send-btn" type="submit" class="btn-accent nowrap">Send</button>
     </form>
   </div>
 

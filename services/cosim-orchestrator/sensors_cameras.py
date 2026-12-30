@@ -45,8 +45,11 @@ def build_spatial_feeds(
     tube_skin_f = float(heater.get("tube_skin_f", 745.0))
     trunk_vel = float(trunk_crude.get("velocity_m_s", 1.2))
 
-    # Realistic vibration & fence-line H2S edge sensor readings coupled to live solvers
-    pump_vib_mms = round(1.8 + trunk_vel * 1.45 + (3.2 if "VPS-5" in offline else 0.0), 2)
+    # Realistic ISO-10816 vibration (~2.3 mm/s nominal healthy; >=5.5 mm/s alarm on overload/trip/fouling)
+    trunk_dp = float(trunk_crude.get("dp_bar", 1.5))
+    overload_vib = max(0.0, trunk_vel - 6.0) * 2.2 + max(0.0, trunk_dp - 1.8) * 1.8
+    trip_surge = 3.8 if ("VPS-5" in offline or "VPS-4" in offline) else 0.0
+    pump_vib_mms = round(1.15 + trunk_vel * 0.21 + overload_vib + trip_surge, 2)
     fence_h2s_ppm = round(min(45.0, plume_ppm * 0.22 + (0.4 if flare_mscfh < 30 else 2.8)), 2)
 
     feeds: List[Dict[str, Any]] = [

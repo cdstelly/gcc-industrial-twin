@@ -251,32 +251,50 @@ function renderTrendChart(history) {
   if (!cv || !history || history.length < 2) return;
   const ctx = cv.getContext("2d");
   const W = cv.width, H = cv.height;
+  const padL = 28, padR = 46, padT = 8, padB = 14;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
   ctx.clearRect(0, 0, W, H);
-  // Subtle grid
-  ctx.strokeStyle = "rgba(148,163,184,0.12)";
+
+  // Subtle horizontal grid + Y-axis labels (0% / 50% / 100%)
+  ctx.strokeStyle = "rgba(148,163,184,0.14)";
+  ctx.fillStyle = "#64748b";
+  ctx.font = "9px ui-monospace, Menlo, monospace";
   ctx.lineWidth = 1;
-  [0.25, 0.5, 0.75].forEach((f) => {
-    ctx.beginPath(); ctx.moveTo(0, H * f); ctx.lineTo(W, H * f); ctx.stroke();
+  [[0, "100%"], [0.5, "50%"], [1, "0%"]].forEach(([f, lbl]) => {
+    const y = padT + f * plotH;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+    ctx.fillText(lbl, 3, y + 3);
   });
 
   const drawLine = (key, color, minV, maxV) => {
     ctx.strokeStyle = color;
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.75;
     ctx.beginPath();
+    let lastY = padT + plotH * 0.5;
     history.forEach((pt, idx) => {
-      const x = (idx / (history.length - 1)) * (W - 8) + 4;
+      const x = padL + (idx / (history.length - 1)) * plotW;
       const frac = Math.max(0, Math.min(1, (pt[key] - minV) / Math.max(1e-6, maxV - minV)));
-      const y = H - 6 - frac * (H - 14);
+      const y = padT + (1 - frac) * plotH;
+      lastY = y;
       if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     });
     ctx.stroke();
+    return lastY;
   };
   drawLine("crude_pct", "#38bdf8", 0, 100);
   drawLine("export_pct", "#10b981", 0, 100);
   drawLine("vps5_skin_f", "#f97316", 200, 900);
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "9px ui-monospace, Menlo, monospace";
-  ctx.fillText("Crude% (cyan)  Export% (green)  VPS5 Skin°F (orange)", 6, 11);
+
+  // Right-edge live numeric readouts + X-axis sim span
+  const last = history[history.length - 1];
+  const first = history[0];
+  ctx.font = "9.5px ui-monospace, Menlo, monospace";
+  ctx.fillStyle = "#38bdf8"; ctx.fillText(`${Number(last.crude_pct).toFixed(1)}%`, W - padR + 4, padT + 14);
+  ctx.fillStyle = "#10b981"; ctx.fillText(`${Number(last.export_pct).toFixed(1)}%`, W - padR + 4, padT + 34);
+  ctx.fillStyle = "#f97316"; ctx.fillText(`${Math.round(last.vps5_skin_f)}°F`, W - padR + 4, padT + 54);
+  ctx.fillStyle = "#64748b";
+  ctx.fillText(`${Number(first.sim_h).toFixed(1)}h`, padL, H - 3);
+  ctx.fillText(`${Number(last.sim_h).toFixed(1)}h`, W - padR - 24, H - 3);
 }
 
 function syncCameraBeacons(feedsBundle) {
@@ -302,6 +320,14 @@ function syncCameraBeacons(feedsBundle) {
     b.material.color.setHex(f.alarm ? 0xef4444 : baseCol);
   }
 
+  // Update right-rail Cams tab alarm badge
+  const alarmCount = feeds.filter((f) => f.alarm).length;
+  const camTabBtn = document.getElementById("tab-btn-cams");
+  if (camTabBtn) {
+    camTabBtn.textContent = alarmCount > 0 ? `Cams (${alarmCount}!)` : "Cams & IIoT";
+    camTabBtn.classList.toggle("has-alarm", alarmCount > 0);
+  }
+
   // Render right-panel clickable feeds list
   const listEl = document.getElementById("feeds-list");
   if (listEl) {
@@ -315,6 +341,24 @@ function syncCameraBeacons(feedsBundle) {
     listEl.querySelectorAll(".feed-row").forEach((btn) => {
       btn.addEventListener("click", () => openCameraModal(btn.dataset.feed));
     });
+  }
+}
+
+function layoutFloatingModals() {
+  const cam = document.getElementById("camera-modal");
+  const chat = document.getElementById("chat-drawer");
+  const insp = document.getElementById("inspector-card");
+  if (!cam || !chat) return;
+  const camOpen = cam.style.display !== "none";
+  const chatOpen = chat.style.display !== "none";
+  const narrow = window.innerWidth < 1500;
+  // Prevent horizontal collision: when both are open on <=1499px viewports, dock camera top-left and shrink chat height slightly
+  const stack = camOpen && chatOpen && narrow && !cam.dataset.userDragged;
+  cam.classList.toggle("stacked-top", stack);
+  chat.classList.toggle("compact-bottom", stack);
+  if (insp) {
+    // Keep floating inspector clear of a top-docked camera modal
+    insp.classList.toggle("below-cam", stack);
   }
 }
 
@@ -336,6 +380,7 @@ function openCameraModal(feedId) {
     vid.pause();
     vid.style.display = "none";
   }
+  layoutFloatingModals();
   renderLiveCameraCanvas();
 }
 
@@ -500,7 +545,8 @@ function renderInspector() {
 function renderTelemetry(st) {
   state.live = st;
   const clk = st.clock || {};
-  document.getElementById("sim-clock-readout").textContent = `${clk.sim_hours.toFixed(2)} h (${clk.sim_days.toFixed(2)} d) · ${clk.paused ? "PAUSED" : clk.sim_speed + "x"}`;
+  document.getElementById("sim-clock-readout").textContent = `${clk.sim_hours.toFixed(2)}h · ${clk.paused ? "PAUSED" : clk.sim_speed + "x"}`;
+  document.getElementById("sim-clock-readout").title = `Simulated elapsed: ${clk.sim_hours.toFixed(2)} h (${clk.sim_days.toFixed(2)} days)`;
 
   // Active speed button highlight
   document.querySelectorAll("#speed-buttons button").forEach((btn) => {
@@ -566,26 +612,107 @@ function renderTelemetry(st) {
   renderInspector();
 }
 
-async function postJson(url, body) {
-  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+const activeControllers = {};
+async function postJson(url, body, dedupeKey = null) {
+  let signal;
+  if (dedupeKey) {
+    if (activeControllers[dedupeKey]) activeControllers[dedupeKey].abort();
+    const ctrl = new AbortController();
+    activeControllers[dedupeKey] = ctrl;
+    signal = ctrl.signal;
+  }
+  const r = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
   return r.json();
 }
 
+function syncTopbarOffset() {
+  const tb = document.getElementById("topbar");
+  if (!tb) return;
+  const bottom = Math.ceil(tb.getBoundingClientRect().bottom + 8);
+  document.documentElement.style.setProperty("--topbar-bottom", `${bottom}px`);
+}
+
 function wireUI() {
+  syncTopbarOffset();
+  window.addEventListener("resize", () => { syncTopbarOffset(); layoutFloatingModals(); });
+  if (typeof ResizeObserver !== "undefined") {
+    const tb = document.getElementById("topbar");
+    if (tb) new ResizeObserver(syncTopbarOffset).observe(tb);
+  }
+
+  // Right-rail segmented tabs (Overview | Hydraulics | Cams & IIoT)
+  const setRightTab = (tabName) => {
+    document.querySelectorAll("#right-tabs button").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tab === tabName);
+    });
+    document.querySelectorAll(".panel-right section[data-rtab]").forEach((sec) => {
+      const allowed = sec.dataset.rtab.split(/\s+/);
+      sec.style.display = allowed.includes(tabName) ? "block" : "none";
+    });
+  };
+  document.querySelectorAll("#right-tabs button").forEach((btn) => {
+    btn.addEventListener("click", () => setRightTab(btn.dataset.tab));
+  });
+
+  // Floating inspector close button
+  document.getElementById("btn-close-inspector")?.addEventListener("click", () => {
+    state.selectedUnit = null;
+    state.selectedTank = null;
+    document.getElementById("inspector-card").style.display = "none";
+  });
+
+  // Draggable camera modal header
+  const camModal = document.getElementById("camera-modal");
+  const dragHandle = document.getElementById("cam-drag-handle");
+  if (camModal && dragHandle) {
+    let dragging = false, startX = 0, startY = 0, origL = 0, origT = 0;
+    dragHandle.addEventListener("mousedown", (e) => {
+      if (e.target.closest("button")) return;
+      dragging = true;
+      const rect = camModal.getBoundingClientRect();
+      origL = rect.left; origT = rect.top;
+      startX = e.clientX; startY = e.clientY;
+      camModal.classList.remove("stacked-top");
+      camModal.style.left = `${origL}px`;
+      camModal.style.top = `${origT}px`;
+      camModal.style.bottom = "auto";
+      camModal.dataset.userDragged = "1";
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      const nx = Math.max(8, Math.min(window.innerWidth - camModal.offsetWidth - 8, origL + (e.clientX - startX)));
+      const ny = Math.max(60, Math.min(window.innerHeight - camModal.offsetHeight - 8, origT + (e.clientY - startY)));
+      camModal.style.left = `${nx}px`;
+      camModal.style.top = `${ny}px`;
+    });
+    window.addEventListener("mouseup", () => { dragging = false; });
+  }
+
   document.querySelectorAll("#speed-buttons button").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const sp = Number(btn.dataset.speed);
-      const st = await postJson("/api/sim/clock", sp === 0 ? { paused: true } : { paused: false, sim_speed: sp });
-      renderTelemetry(st);
+      try {
+        const st = await postJson("/api/sim/clock", sp === 0 ? { paused: true } : { paused: false, sim_speed: sp }, "clock");
+        renderTelemetry(st);
+      } catch (e) { if (e.name !== "AbortError") console.error(e); }
     });
   });
   document.getElementById("btn-step-1h").addEventListener("click", async () => {
-    const st = await postJson("/api/sim/clock", { step_dt_s: 3600 });
-    renderTelemetry(st);
+    try {
+      const st = await postJson("/api/sim/clock", { step_dt_s: 3600 }, "clock");
+      renderTelemetry(st);
+    } catch (e) { if (e.name !== "AbortError") console.error(e); }
   });
   document.getElementById("btn-reset").addEventListener("click", async () => {
-    const st = await postJson("/api/sim/clock", { reset: true });
-    renderTelemetry(st);
+    try {
+      const st = await postJson("/api/sim/clock", { reset: true }, "clock");
+      renderTelemetry(st);
+    } catch (e) { if (e.name !== "AbortError") console.error(e); }
   });
 
   const bindSlider = (id, lblId, fmtFn, key) => {
@@ -593,8 +720,10 @@ function wireUI() {
     const lbl = document.getElementById(lblId);
     el.addEventListener("input", () => { lbl.textContent = fmtFn(el.value); });
     el.addEventListener("change", async () => {
-      const st = await postJson("/api/sim/controls", { [key]: Number(el.value) });
-      renderTelemetry(st);
+      try {
+        const st = await postJson("/api/sim/controls", { [key]: Number(el.value) }, `ctrl_${key}`);
+        renderTelemetry(st);
+      } catch (e) { if (e.name !== "AbortError") console.error(e); }
     });
   };
   bindSlider("sl-receipt", "lbl-receipt", (v) => `${fmt(v)} BPCD`, "crude_receipt_bpcd");
@@ -628,7 +757,11 @@ function wireUI() {
     state.activeFeedId = null;
     const vid = document.getElementById("cam-video");
     if (vid) vid.pause();
-    document.getElementById("camera-modal").style.display = "none";
+    const camEl = document.getElementById("camera-modal");
+    camEl.style.display = "none";
+    delete camEl.dataset.userDragged;
+    camEl.style.left = ""; camEl.style.top = ""; camEl.style.bottom = "";
+    layoutFloatingModals();
   });
 
   // Plant Copilot Chat Drawer (LM Studio multi-turn + deterministic fallback)
@@ -659,16 +792,148 @@ function wireUI() {
   document.getElementById("btn-toggle-chat").addEventListener("click", () => {
     const open = chatDrawer.style.display === "none";
     chatDrawer.style.display = open ? "flex" : "none";
+    layoutFloatingModals();
     if (open) refreshLlmStatus();
   });
   document.getElementById("btn-close-chat").addEventListener("click", () => {
     chatDrawer.style.display = "none";
+    layoutFloatingModals();
   });
   document.getElementById("btn-clear-chat").addEventListener("click", () => {
     chatHistory.length = 0;
     document.getElementById("chat-messages").innerHTML =
       `<div class="msg msg-bot">Conversation cleared. Live telemetry snapshot ready.</div>`;
   });
+
+  const escapeHtml = (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
+  const renderInlineMd = (s) => {
+    const codeSpans = [];
+    let out = escapeHtml(s).replace(/`([^`\n]+)`/g, (_, code) => {
+      const idx = codeSpans.push(`<code>${code}</code>`) - 1;
+      return `\u0000CODE${idx}\u0000`;
+    });
+    out = out
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/__(.+?)__/g, "<strong>$1</strong>")
+      .replace(/~~(.+?)~~/g, "<del>$1</del>")
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>")
+      .replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>");
+    return out.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeSpans[Number(i)]);
+  };
+
+  const renderMarkdown = (src) => {
+    const text = String(src ?? "").replace(/\r\n/g, "\n");
+    const fenced = [];
+    const masked = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+      const idx = fenced.push(`<pre class="md-pre"><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`) - 1;
+      return `\n\u0000FENCE${idx}\u0000\n`;
+    });
+
+    const lines = masked.split("\n");
+    const html = [];
+    let i = 0;
+
+    const isTableSep = (line) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
+    const splitRow = (line) =>
+      line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
+
+    while (i < lines.length) {
+      const line = lines[i];
+      if (!line.trim()) { i++; continue; }
+
+      const fenceMatch = line.trim().match(/^\u0000FENCE(\d+)\u0000$/);
+      if (fenceMatch) { html.push(fenced[Number(fenceMatch[1])]); i++; continue; }
+
+      // GFM Table
+      if (line.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+        const headers = splitRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+          rows.push(splitRow(lines[i]));
+          i++;
+        }
+        const thead = `<thead><tr>${headers.map((h) => `<th>${renderInlineMd(h)}</th>`).join("")}</tr></thead>`;
+        const tbody = `<tbody>${rows.map((r) => `<tr>${headers.map((_, ci) => `<td>${renderInlineMd(r[ci] ?? "")}</td>`).join("")}</tr>`).join("")}</tbody>`;
+        html.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
+        continue;
+      }
+
+      // Headings
+      const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        const lvl = Math.min(4, hMatch[1].length + 1);
+        html.push(`<h${lvl} class="md-h">${renderInlineMd(hMatch[2])}</h${lvl}>`);
+        i++;
+        continue;
+      }
+
+      // Horizontal rule
+      if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
+        html.push(`<hr class="md-hr" />`);
+        i++;
+        continue;
+      }
+
+      // Blockquote
+      if (/^\s*>\s?/.test(line)) {
+        const bq = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          bq.push(renderInlineMd(lines[i].replace(/^\s*>\s?/, "")));
+          i++;
+        }
+        html.push(`<blockquote class="md-bq">${bq.join("<br/>")}</blockquote>`);
+        continue;
+      }
+
+      // Unordered list
+      if (/^\s*[-*•]\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+          items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*[-*•]\s+/, ""))}</li>`);
+          i++;
+        }
+        html.push(`<ul class="md-list">${items.join("")}</ul>`);
+        continue;
+      }
+
+      // Ordered list
+      if (/^\s*\d+\.\s+/.test(line)) {
+        const items = [];
+        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+          items.push(`<li>${renderInlineMd(lines[i].replace(/^\s*\d+\.\s+/, ""))}</li>`);
+          i++;
+        }
+        html.push(`<ol class="md-list">${items.join("")}</ol>`);
+        continue;
+      }
+
+      // Paragraph (accumulate contiguous plain lines)
+      const para = [];
+      while (
+        i < lines.length &&
+        lines[i].trim() &&
+        !/^(#{1,4})\s+/.test(lines[i]) &&
+        !/^\s*[-*•]\s+/.test(lines[i]) &&
+        !/^\s*\d+\.\s+/.test(lines[i]) &&
+        !/^\s*>\s?/.test(lines[i]) &&
+        !/^\u0000FENCE\d+\u0000$/.test(lines[i].trim()) &&
+        !(lines[i].includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
+      ) {
+        para.push(renderInlineMd(lines[i]));
+        i++;
+      }
+      html.push(`<p class="md-p">${para.join("<br/>")}</p>`);
+    }
+    return html.join("");
+  };
 
   const appendChat = (role, text, engineLabel = "") => {
     const box = document.getElementById("chat-messages");
@@ -681,10 +946,16 @@ function wireUI() {
       div.appendChild(hdr);
     }
     const body = document.createElement("div");
-    body.textContent = text;
+    body.className = "msg-md";
+    if (role === "user") {
+      body.textContent = text;
+    } else {
+      body.innerHTML = renderMarkdown(text);
+    }
     div.appendChild(body);
     box.appendChild(div);
     box.scrollTop = box.scrollHeight;
+    requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
     return div;
   };
 
@@ -791,8 +1062,9 @@ async function boot() {
 
   const wDev = health.solvers?.warp_spatial?.device || "cpu";
   const wVer = health.solvers?.warp_spatial?.warp_version || "1.20";
-  document.getElementById("solver-badges").textContent =
-    `pandapipes · thermo PRMIX · FMPy · Warp ${wVer} (${wDev}) · OPC-UA`;
+  const sb = document.getElementById("solver-badges");
+  sb.textContent = `5 Solvers · Warp ${wVer} (${wDev})`;
+  sb.title = `pandapipes · thermo PRMIX · CoolProp IAPWS-95 · FMPy Native FMU · NVIDIA Warp ${wVer} (${wDev}) · OPC-UA/Modbus`;
 
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
