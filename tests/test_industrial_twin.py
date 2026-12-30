@@ -232,13 +232,15 @@ def _mcp_rpc(method: str, params: dict, session_id: str | None = None, req_id: i
 def test_09_twin_mcp_server_and_tools():
     h = get_json(f"{MCP}/health")
     assert h["status"] == "ok"
-    assert h["tool_count"] == 9, f"Expected 9 MCP tools, got {h}"
+    assert h["tool_count"] == 11, f"Expected 11 MCP tools, got {h}"
     assert "get_plant_overview" in h["tools"]
     assert "get_camera_and_sensor_feeds" in h["tools"]
     assert "run_whatif_simulation" in h["tools"]
+    assert "get_cyber_ids_status" in h["tools"]
+    assert "run_or_contain_cyber_drill" in h["tools"]
 
     tools_rest = get_json(f"{MCP}/tools")
-    assert len(tools_rest["tools"]) == 9
+    assert len(tools_rest["tools"]) == 11
 
     # Real MCP Streamable HTTP JSON-RPC handshake + tools/call
     init_resp, sid = _mcp_rpc(
@@ -270,7 +272,7 @@ def test_09_twin_mcp_server_and_tools():
 
     list_resp, sid = _mcp_rpc("tools/list", {}, session_id=sid, req_id=2)
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 9
+    assert len(tool_names) == 11
     assert "inspect_unit" in tool_names
 
     call_resp, _ = _mcp_rpc(
@@ -330,7 +332,7 @@ def test_10_spatial_cameras_and_plant_chat():
     # 3b. Verify live agentic LM Studio tool-calling (if connected)
     chat_st = get_json(f"{BASE}/api/chat/status")
     if chat_st.get("connected") and chat_st.get("loaded_model"):
-        assert chat_st.get("agentic_tools", 0) == 10
+        assert chat_st.get("agentic_tools", 0) == 12
         c_llm = post_json(
             f"{BASE}/api/chat",
             {"question": "Use the inspect_tank tool to inspect tank 42 and state its zone, fill %, and hydrostatic PSI.", "use_llm": True},
@@ -344,7 +346,38 @@ def test_10_spatial_cameras_and_plant_chat():
 
     # 4. Verify web-ui nginx proxy to twin-mcp
     proxy_mcp = get_json(f"{UI}/mcp-api/health")
-    assert proxy_mcp["status"] == "ok" and proxy_mcp["tool_count"] == 9
+    assert proxy_mcp["status"] == "ok" and proxy_mcp["tool_count"] == 11
+
+    # Leave clock running cleanly at 60x
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
+
+
+def test_11_cyber_lab_fdi_spoof_and_ids():
+    # 1. Trigger Stuxnet-style Tank FDI Spoof -> OT register frozen while real tanks climb!
+    res = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "tank_fdi_spoof", "reset_first": True}, timeout=30)
+    ids = res["cyber_lab"]["ids"]
+    assert ids["status"] == "ALERT", f"Expected IDS ALERT during tank_fdi_spoof: {ids}"
+    assert any(a["id"] == "IDS-FDI-001" and a["severity"] == "CRITICAL" for a in ids["alerts"]), f"Missing IDS-FDI-001: {ids}"
+    rvp = ids["reported_vs_physics"]
+    assert rvp["residual_delta"] >= 2.0, f"Expected large FDI residual delta: {rvp}"
+
+    # Verify ot-gateway /ids directly agrees
+    ot_ids = get_json(f"{OT}/ids")
+    assert ot_ids["spoof"]["active"] is True
+    assert ot_ids["alert_count"] >= 1
+
+    # 2. Trigger Unauthorized Modbus FC 0x05 Trip -> real Modbus coil packet trips VPS-5 & fires IDS-OT-WRITE-002
+    res2 = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "modbus_vps5_trip", "reset_first": True}, timeout=30)
+    assert "VPS-5" in res2["offline_units"]
+    ids2 = res2["cyber_lab"]["ids"]
+    assert any(a["id"] == "IDS-OT-WRITE-002" for a in ids2["alerts"]), f"Missing IDS-OT-WRITE-002: {ids2}"
+
+    # 3. Contain & Restore -> spoof cleared, VPS-5 online, IDS back to NOMINAL
+    res3 = post_json(f"{BASE}/api/cyber/contain", {"reset_sim": True}, timeout=30)
+    assert res3["offline_units"] == []
+    assert res3["cyber_lab"]["active_drill"] is None
+    assert res3["cyber_lab"]["ids"]["spoof"]["active"] is False
+    assert res3["cyber_lab"]["ids"]["alert_count"] == 0, f"Expected 0 IDS alerts after containment: {res3['cyber_lab']['ids']}"
 
     # Leave clock running cleanly at 60x
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
@@ -362,6 +395,7 @@ if __name__ == "__main__":
         test_08_bidirectional_modbus_coil_writeback,
         test_09_twin_mcp_server_and_tools,
         test_10_spatial_cameras_and_plant_chat,
+        test_11_cyber_lab_fdi_spoof_and_ids,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)

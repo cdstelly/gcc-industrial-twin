@@ -42,6 +42,13 @@ from motiva_data import (
     load_motiva_geospatial,
 )
 from shared.usd_simready import build_simready_usda, summarize_simready_usda
+from cyber_lab import (
+    CYBER_SCENARIOS,
+    fetch_ot_ids_and_audit,
+    get_scenario_meta,
+    send_modbus_coil,
+    set_ot_spoof,
+)
 from plant_chat import answer_plant_question, get_lmstudio_status
 from sensors_cameras import build_spatial_feeds
 from sim_clock import SimClock
@@ -80,6 +87,12 @@ class OrchestratorRuntime:
         self.ws_clients: Set[WebSocket] = set()
         self.last_request_ts: float = time.time()
         self.history: Deque[Dict[str, float]] = deque(maxlen=120)
+        self.active_cyber_drill: Optional[Dict[str, Any]] = None
+        self.last_cyber_ids: Dict[str, Any] = {
+            "ids": {"status": "NOMINAL", "alert_count": 0, "highest_severity": "OK", "spoof": {"active": False}, "reported_vs_physics": {}, "alerts": []},
+            "audit": {"count": 0, "events": []},
+        }
+        self._ids_poll_counter: int = 0
         self.lock = asyncio.Lock()
         self._bg_task: Optional[asyncio.Task] = None
 
@@ -197,7 +210,16 @@ class OrchestratorRuntime:
             "physicsnemo": self.last_surrogate,
             "history": list(self.history),
         }
+        if self.flare_override_mscfh is not None:
+            base["utilities"] = {**base["utilities"], "flare_mscfh": round(float(self.flare_override_mscfh), 1)}
         base["sensor_feeds"] = build_spatial_feeds(self.units, self.geo.get("tanks", []), base)
+        base["cyber_lab"] = {
+            "active_drill": self.active_cyber_drill,
+            "ids": self.last_cyber_ids.get("ids") or {},
+            "audit_count": (self.last_cyber_ids.get("audit") or {}).get("count", 0),
+            "audit_recent": (self.last_cyber_ids.get("audit") or {}).get("events", [])[-6:],
+            "scenarios": CYBER_SCENARIOS,
+        }
         return base
 
     async def _broadcast_ws(self, payload: Dict[str, Any]):
@@ -213,6 +235,9 @@ class OrchestratorRuntime:
     async def _loop(self):
         while True:
             try:
+                self._ids_poll_counter += 1
+                if self._ids_poll_counter % 2 == 0:
+                    self.last_cyber_ids = await fetch_ot_ids_and_audit()
                 async with self.lock:
                     sim_dt, n_sub, _ = self.clock.compute_advance()
                     if sim_dt > 0.0:
@@ -674,7 +699,178 @@ async def _execute_agentic_tool(name: str, args: Dict[str, Any]):
         }
         return res, actions, f"stepped +{step_hours:g}h ({', '.join(f'{k}={v}' for k, v in applied.items()) or 'baseline'})"
 
+    if name == "get_cyber_ids_status":
+        rt.last_cyber_ids = await fetch_ot_ids_and_audit()
+        ids = rt.last_cyber_ids.get("ids") or {}
+        aud = rt.last_cyber_ids.get("audit") or {}
+        res = {
+            "active_drill": rt.active_cyber_drill,
+            "ids": ids,
+            "audit_count": aud.get("count", 0),
+            "audit_recent": (aud.get("events") or [])[-6:],
+        }
+        return res, actions, f"IDS {ids.get('status', 'NOMINAL')} ({ids.get('alert_count', 0)} alert(s))"
+
+    if name == "trigger_or_contain_cyber_drill":
+        action_kind = str(args.get("action") or "contain").strip().lower()
+        if action_kind == "contain":
+            out = await contain_cyber_drill(CyberContainRequest(reset_sim=bool(args.get("reset_sim", True))))
+            return {"contained": True, "ids": out["cyber_lab"]["ids"]}, actions, "contained & restored"
+        sid = str(args.get("scenario_id") or "").strip()
+        out = await trigger_cyber_scenario(CyberScenarioRequest(scenario_id=sid, reset_first=True))
+        return {
+            "triggered": sid,
+            "active_drill": out["cyber_lab"]["active_drill"],
+            "ids": out["cyber_lab"]["ids"],
+        }, actions, f"triggered {sid}"
+
     return {"error": f"Unknown tool '{name}'"}, actions, "unknown tool"
+
+
+class CyberScenarioRequest(BaseModel):
+    scenario_id: str
+    reset_first: bool = True
+
+
+class CyberContainRequest(BaseModel):
+    reset_sim: bool = True
+
+
+async def _reset_plant_internal():
+    assert rt.plant is not None
+    rt.clock.reset()
+    rt.plant.reset_inventories()
+    rt.fmu.reset()
+    rt.history.clear()
+    rt.flare_override_mscfh = None
+    rt.wind_override_mph = None
+    rt.wind_override_dir_deg = None
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            await client.post(f"{WARP_SPATIAL_URL}/plume/reset")
+    except Exception:
+        pass
+    await rt.execute_step(1.0, commit=False)
+
+
+@app.get("/api/cyber/status")
+async def get_cyber_status():
+    _touch()
+    rt.last_cyber_ids = await fetch_ot_ids_and_audit()
+    return {
+        "active_drill": rt.active_cyber_drill,
+        "ids": rt.last_cyber_ids.get("ids") or {},
+        "audit": rt.last_cyber_ids.get("audit") or {"count": 0, "events": []},
+        "scenarios": CYBER_SCENARIOS,
+    }
+
+
+@app.post("/api/cyber/scenario")
+async def trigger_cyber_scenario(req: CyberScenarioRequest):
+    _touch()
+    assert rt.plant is not None
+    meta = get_scenario_meta(req.scenario_id)
+    if not meta:
+        raise HTTPException(status_code=400, detail=f"Unknown scenario_id '{req.scenario_id}'")
+
+    # Clear any prior spoof before launching a fresh scenario
+    try:
+        await set_ot_spoof(active=False)
+    except Exception:
+        pass
+
+    if req.reset_first:
+        async with rt.lock:
+            await _reset_plant_internal()
+
+    sid = meta["id"]
+    if sid == "modbus_vps5_trip":
+        # Genuine Modbus/TCP FC 0x05 coil write across Docker network -> ot-gateway:5025
+        await send_modbus_coil(0, False)
+        await asyncio.sleep(0.75)
+        async with rt.lock:
+            if "VPS-5" not in rt.plant.offline_units:
+                rt.plant.offline_units.add("VPS-5")
+            await rt.execute_step(4.0 * 3600.0, n_sub=12, commit=True)
+
+    elif sid == "tank_fdi_spoof":
+        # Freeze OT-broadcasted CrudeZoneFillPct at current level while real tanks climb +4–5%!
+        baseline_fill = round(float((rt.plant.last_zone_balances.get("crude") or {}).get("fill_pct", 57.1)), 2)
+        await set_ot_spoof(
+            active=True,
+            tag="CrudeZoneFillPct",
+            spoofed_value=baseline_fill,
+            label=f"Stuxnet-Style Tank Level Freeze at {baseline_fill}% (HR40009 / OPC-UA)",
+            mitre_ics="T0856 / T0831",
+        )
+        async with rt.lock:
+            rt.plant.crude_receipt_bpcd = 720000.0
+            rt.plant.crude_charge_bpcd = 380000.0
+            await rt.execute_step(18.0 * 3600.0, n_sub=24, commit=True)
+
+    elif sid == "heater_coking_ramp":
+        async with rt.lock:
+            rt.plant.hx_fouling_factor = 0.65
+            rt.plant.crude_charge_bpcd = 705000.0
+            await rt.execute_step(2.0 * 3600.0, n_sub=10, commit=True)
+
+    elif sid == "hurricane_flare_plume":
+        async with rt.lock:
+            rt.wind_override_mph = 26.0
+            rt.wind_override_dir_deg = 95.0
+            rt.flare_override_mscfh = 220.0
+            await rt.execute_step(900.0, n_sub=6, commit=True)
+
+    rt.active_cyber_drill = {
+        "id": meta["id"],
+        "name": meta["name"],
+        "mitre_ics": meta["mitre_ics"],
+        "severity": meta["severity"],
+        "cue_feed": meta["cue_feed"],
+        "triage_prompt": meta["triage_prompt"],
+        "started_ts": round(time.time(), 3),
+    }
+
+    # Wait briefly for ot-gateway's independent 0.5s Physics-Residual IDS loop to evaluate
+    await asyncio.sleep(0.75)
+    rt.last_cyber_ids = await fetch_ot_ids_and_audit()
+    payload = rt.build_state_payload()
+    if rt.ws_clients:
+        await rt._broadcast_ws(payload)
+    return payload
+
+
+@app.post("/api/cyber/contain")
+async def contain_cyber_drill(req: CyberContainRequest):
+    _touch()
+    assert rt.plant is not None
+    try:
+        await set_ot_spoof(active=False)
+    except Exception:
+        pass
+    if "VPS-5" in rt.plant.offline_units:
+        try:
+            await send_modbus_coil(0, True)
+            await asyncio.sleep(0.4)
+        except Exception:
+            pass
+    async with rt.lock:
+        if req.reset_sim:
+            await _reset_plant_internal()
+        else:
+            rt.plant.offline_units.clear()
+            rt.plant.hx_fouling_factor = 0.08
+            rt.flare_override_mscfh = None
+            rt.wind_override_mph = None
+            rt.wind_override_dir_deg = None
+            await rt.execute_step(1.0, commit=False)
+    rt.active_cyber_drill = None
+    await asyncio.sleep(0.75)
+    rt.last_cyber_ids = await fetch_ot_ids_and_audit()
+    payload = rt.build_state_payload()
+    if rt.ws_clients:
+        await rt._broadcast_ws(payload)
+    return payload
 
 
 class ChatRequest(BaseModel):

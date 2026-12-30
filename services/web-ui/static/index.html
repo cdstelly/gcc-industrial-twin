@@ -42,6 +42,19 @@
     </div>
   </header>
 
+  <!-- Live Physics-Residual IDS Alert Banner (shown only when IDS alert active) -->
+  <div id="ids-banner" class="ids-banner" style="display:none;">
+    <div class="ids-banner-text">
+      <span id="ids-banner-sev" class="sev-pill sev-critical">CRITICAL</span>
+      <span id="ids-banner-msg" class="ellipsis">Physics-Residual IDS Alert</span>
+    </div>
+    <div class="ids-banner-actions">
+      <button id="btn-ids-triage" class="btn-accent btn-xs nowrap" title="Open Agentic Copilot and triage this incident">🤖 Triage</button>
+      <button id="btn-ids-cam" class="btn-subtle btn-xs nowrap" title="Open cued camera feed">📷 Cam</button>
+      <button id="btn-ids-contain" class="btn-subtle btn-xs nowrap" title="Contain attack and restore nominal state">✅ Contain</button>
+    </div>
+  </div>
+
   <!-- Floating Top-Center Selected Unit / Tank Inspector -->
   <div id="inspector-card" class="inspector-float" style="display:none;">
     <div class="insp-head">
@@ -114,8 +127,9 @@
   <aside class="panel panel-right">
     <div class="right-tabs" id="right-tabs">
       <button data-tab="overview" class="active">Overview</button>
-      <button data-tab="hydraulics">Hydraulics</button>
-      <button data-tab="cams" id="tab-btn-cams">Cams & IIoT</button>
+      <button data-tab="hydraulics">Pipes</button>
+      <button data-tab="cams" id="tab-btn-cams">Cams</button>
+      <button data-tab="cyber" id="tab-btn-cyber">🛡 Cyber</button>
     </div>
 
     <section class="card" data-rtab="overview">
@@ -158,6 +172,39 @@
     <section class="card" data-rtab="cams" style="display:none;">
       <h3>Spatial Cameras & IIoT Edge Feeds</h3>
       <div id="feeds-list" class="feeds-list"></div>
+    </section>
+
+    <section class="card" data-rtab="cyber" style="display:none;">
+      <h3>🛡 OT Cyber-Physical Attack Lab</h3>
+      <div class="drill-grid" id="cyber-drill-buttons">
+        <button data-scenario="modbus_vps5_trip" title="Send real Modbus FC 0x05 coil write over :5025 to trip VPS-5 (MITRE T0855)">⚡ Modbus Trip</button>
+        <button data-scenario="tank_fdi_spoof" title="Freeze Modbus HR40009 / OPC-UA tank level while real tanks fill (MITRE T0856)">🎭 Tank FDI Spoof</button>
+        <button data-scenario="heater_coking_ramp" title="Inject radiant-tube fouling into native C VPS-5 FMU >825°F (MITRE T0836)">🔥 Heater Coking</button>
+        <button data-scenario="hurricane_flare_plume" title="Shift squall wind + spike relief flare across H2S fence sniffer (MITRE T0831)">🌀 Squall + Flare</button>
+      </div>
+      <div class="drill-actions">
+        <button id="btn-cyber-triage" class="btn-accent nowrap">🤖 Triage with Copilot</button>
+        <button id="btn-cyber-contain" class="btn-subtle nowrap">✅ Contain & Restore</button>
+      </div>
+      <div id="cyber-active-note" class="note-box"></div>
+    </section>
+
+    <section class="card" data-rtab="cyber" style="display:none;">
+      <div class="card-head-row">
+        <h3>Physics-Residual IDS</h3>
+        <span id="ids-status-pill" class="sev-pill sev-ok">NOMINAL</span>
+      </div>
+      <div id="ids-spoof-compare" class="spoof-compare" style="display:none;"></div>
+      <div id="ids-alerts-list" class="ids-alerts-list">
+        <div class="note-box">No active cyber-physical anomalies detected.</div>
+      </div>
+    </section>
+
+    <section class="card" data-rtab="cyber" style="display:none;">
+      <h3>OT Protocol Write Audit (:4840 / :5025)</h3>
+      <div id="ot-audit-list" class="audit-list">
+        <div class="note-box">No external OT writes audited yet.</div>
+      </div>
     </section>
   </aside>
 

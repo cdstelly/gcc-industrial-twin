@@ -185,6 +185,30 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_cyber_ids_status",
+            "description": "Get live Cyber-Physical Physics-Residual IDS alerts (MITRE ATT&CK for ICS IDs, FDI spoof reported-vs-physics delta, unauthorized OT writes, heater coking, and flare plume safety alerts) plus active Cyber Lab drill metadata.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "trigger_or_contain_cyber_drill",
+            "description": "Launch one of the 4 Cyber Lab drills ('modbus_vps5_trip', 'tank_fdi_spoof', 'heater_coking_ramp', 'hurricane_flare_plume') OR contain & restore the plant ('contain'). Call ONLY when the operator explicitly asks to run or contain a cyber drill.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "description": "'trigger' or 'contain'."},
+                    "scenario_id": {"type": "string", "description": "When action='trigger': 'modbus_vps5_trip', 'tank_fdi_spoof', 'heater_coking_ramp', or 'hurricane_flare_plume'."},
+                    "reset_sim": {"type": "boolean", "description": "When action='contain', whether to reset SimClock & inventories (default true)."},
+                },
+                "required": ["action"],
+            },
+        },
+    },
 ]
 
 
@@ -303,7 +327,7 @@ async def _try_lmstudio_agentic(
                 "- ALWAYS call the appropriate live tool(s) before answering numeric/status questions — never guess numbers.\n"
                 "- Call `open_camera_view` ONLY when the operator explicitly asks to open/show a camera or live feed.\n"
                 "- Call `run_whatif_simulation` when the operator asks to run a what-if, trip/restore a unit, or advance SimClock.\n"
-                "- Format answers cleanly in GitHub-Flavored Markdown (tables, bold metrics, short bullets)."
+                "- Format answers cleanly in GitHub-Flavored Markdown (tables, bold metrics, short bullets). Use plain Unicode symbols (Δ, °F, µs) instead of LaTeX $...$ notation."
             ),
         }
     ]
@@ -528,7 +552,16 @@ def _deterministic_answer(
             actions,
         )
 
-    # 6. OT / Modbus / OPC-UA / audit
+    # 6. OT / Modbus / OPC-UA / IDS / Spoof / Cyber Lab
+    if any(k in ql for k in ("ids", "spoof", "fdi", "cyber", "attack", "mitre", "triage", "incident")):
+        cyber = state.get("cyber_lab") or {}
+        ids = cyber.get("ids") or {}
+        alerts = ids.get("alerts") or []
+        if alerts:
+            rows = [f"- **{a['id']} [{a['severity']} · MITRE {a['mitre_ics']}]** {a['title']}: {a['detail']}" for a in alerts]
+            return f"**Physics-Residual IDS — `{len(alerts)}` Active Alert(s):**\n" + "\n".join(rows), actions
+        return "**Physics-Residual IDS Status: NOMINAL** — 0 active spoofing, unauthorized write, coking, or hazardous plume alerts.", actions
+
     if any(k in ql for k in ("modbus", "opc", "audit", "tag", "plc", "dcs", "coil", "write")):
         evs = (ot_audit.get("events") or [])[-5:]
         ev_lines = [f"- `{e['protocol'].upper()}` ({'OK' if e['applied'] else 'ERR'}): {e['detail']}" for e in evs] or ["- No external OT writes recorded yet."]

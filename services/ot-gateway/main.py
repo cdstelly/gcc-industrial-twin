@@ -17,12 +17,13 @@ import asyncio
 import os
 import time
 from collections import deque
-from typing import Any, Deque, Dict, List
+from typing import Any, Deque, Dict, List, Optional
 
 import httpx
 import uvicorn
 from asyncua import Server
 from fastapi import FastAPI
+from pydantic import BaseModel
 from pymodbus.datastore import ModbusSequentialDataBlock, ModbusServerContext, ModbusSlaveContext
 from pymodbus.server import StartAsyncTcpServer
 
@@ -73,6 +74,25 @@ store = ModbusSlaveContext(
 )
 modbus_ctx = ModbusServerContext(slaves=store, single=True)
 
+spoof_state: Dict[str, Any] = {
+    "active": False,
+    "tag": None,
+    "spoofed_value": None,
+    "label": "",
+    "mitre_ics": "",
+    "started_ts": None,
+}
+
+ids_state: Dict[str, Any] = {
+    "status": "NOMINAL",
+    "alert_count": 0,
+    "highest_severity": "OK",
+    "spoof": spoof_state,
+    "reported_vs_physics": {},
+    "alerts": [],
+    "updated_ts": 0.0,
+}
+
 gateway_status: Dict[str, Any] = {
     "status": "starting",
     "opcua_endpoint": f"opc.tcp://0.0.0.0:{OPCUA_PORT}/gcc/industrial-twin",
@@ -83,9 +103,19 @@ gateway_status: Dict[str, Any] = {
     "latest_registers": {},
     "mass_closure_err_pct": 0.0,
     "residual_alarm": False,
+    "spoof_active": False,
+    "ids_alert_count": 0,
 }
 
 app = FastAPI(title="Gulf Coast Cyber — Bi-Directional Industrial OT Gateway")
+
+
+class SpoofPatch(BaseModel):
+    active: bool
+    tag: Optional[str] = "CrudeZoneFillPct"
+    spoofed_value: Optional[float] = None
+    label: Optional[str] = "Modbus/OPC-UA Sensor Spoofing (FDI)"
+    mitre_ics: Optional[str] = "T0856"
 
 
 @app.get("/health")
@@ -96,6 +126,64 @@ def health():
 @app.get("/audit")
 def get_audit():
     return {"count": len(audit_log), "events": list(audit_log)}
+
+
+@app.get("/ids")
+def get_ids():
+    return ids_state
+
+
+@app.post("/spoof")
+def set_spoof(req: SpoofPatch):
+    if not req.active:
+        spoof_state.update(
+            {
+                "active": False,
+                "tag": None,
+                "spoofed_value": None,
+                "label": "",
+                "mitre_ics": "",
+                "started_ts": None,
+            }
+        )
+        gateway_status["spoof_active"] = False
+        audit_log.append(
+            {
+                "ts": round(time.time(), 3),
+                "protocol": "ids",
+                "applied": True,
+                "detail": "FDI sensor spoof cleared — OT registers restored to true physics",
+                "controls_patch": {},
+                "clock_patch": {},
+            }
+        )
+        return {"ok": True, "spoof": spoof_state}
+
+    tag = req.tag or "CrudeZoneFillPct"
+    cur_val = float((gateway_status.get("latest_registers") or {}).get(tag, 57.1))
+    val = float(req.spoofed_value) if req.spoofed_value is not None else round(cur_val, 2)
+    spoof_state.update(
+        {
+            "active": True,
+            "tag": tag,
+            "spoofed_value": val,
+            "label": req.label or f"Spoofed {tag} frozen at {val}",
+            "mitre_ics": req.mitre_ics or "T0856",
+            "started_ts": round(time.time(), 3),
+        }
+    )
+    gateway_status["spoof_active"] = True
+    audit_log.append(
+        {
+            "ts": round(time.time(), 3),
+            "protocol": "fdi_spoof",
+            "applied": True,
+            "detail": f"FDI Spoof injected on {tag} -> frozen at {val} (MITRE {spoof_state['mitre_ics']})",
+            "controls_patch": {},
+            "clock_patch": {},
+        }
+    )
+    return {"ok": True, "spoof": spoof_state}
 
 
 def _u16(val: float, scale: float = 10.0) -> int:
@@ -277,7 +365,22 @@ async def run_gateway():
                             "MassClosureErrPct": float(util.get("mass_closure_err_pct", 0.0)),
                         }
 
-                        for k, v in vals.items():
+                        # Apply active FDI sensor spoofing ONLY to OT-broadcasted registers (OPC-UA + Modbus),
+                        # keeping `vals` as the independent physics ground truth for the Residual IDS!
+                        ot_vals = dict(vals)
+                        reported_vs_physics: Dict[str, Any] = {}
+                        if spoof_state["active"] and spoof_state["tag"] in ot_vals and spoof_state["spoofed_value"] is not None:
+                            stag = spoof_state["tag"]
+                            sval = float(spoof_state["spoofed_value"])
+                            ot_vals[stag] = sval
+                            reported_vs_physics = {
+                                "tag": stag,
+                                "ot_reported": round(sval, 2),
+                                "physics_actual": round(vals[stag], 2),
+                                "residual_delta": round(abs(vals[stag] - sval), 2),
+                            }
+
+                        for k, v in ot_vals.items():
                             await nodes[k].write_value(v)
 
                         # Keep command mirror synchronized when no external OPC-UA write occurred this cycle
@@ -300,20 +403,20 @@ async def run_gateway():
                         hr_block.set_internal(
                             1,
                             [
-                                _u16(vals["SimTimeSec"] % 65535.0, 1.0),
-                                _u16(vals["SimSpeed"], 1.0),
-                                _u16(vals["CrudeChargeBPCD"] / 100.0, 1.0),
-                                _u16(vals["CrudeAPI"], 10.0),
-                                _u16(vals["CrudeRhoKgM3"], 10.0),
-                                _u16(vals["CogenMW"], 10.0),
-                                _u16(vals["SteamEnthalpyKJkg"], 10.0),
-                                _u16(vals["FlareMSCFH"], 10.0),
-                                _u16(vals["CrudeZoneFillPct"], 10.0),
-                                _u16(vals["ExportZoneFillPct"], 10.0),
-                                _u16(vals["VPS5CoilOutF"], 10.0),
-                                _u16(vals["VPS5TubeSkinF"], 10.0),
-                                _u16(vals["PlumeMaxPPM"], 10.0),
-                                _u16(vals["MassClosureErrPct"], 100.0),
+                                _u16(ot_vals["SimTimeSec"] % 65535.0, 1.0),
+                                _u16(ot_vals["SimSpeed"], 1.0),
+                                _u16(ot_vals["CrudeChargeBPCD"] / 100.0, 1.0),
+                                _u16(ot_vals["CrudeAPI"], 10.0),
+                                _u16(ot_vals["CrudeRhoKgM3"], 10.0),
+                                _u16(ot_vals["CogenMW"], 10.0),
+                                _u16(ot_vals["SteamEnthalpyKJkg"], 10.0),
+                                _u16(ot_vals["FlareMSCFH"], 10.0),
+                                _u16(ot_vals["CrudeZoneFillPct"], 10.0),
+                                _u16(ot_vals["ExportZoneFillPct"], 10.0),
+                                _u16(ot_vals["VPS5CoilOutF"], 10.0),
+                                _u16(ot_vals["VPS5TubeSkinF"], 10.0),
+                                _u16(ot_vals["PlumeMaxPPM"], 10.0),
+                                _u16(ot_vals["MassClosureErrPct"], 100.0),
                             ],
                         )
                         hr_block.set_internal(
@@ -325,10 +428,112 @@ async def run_gateway():
                             ],
                         )
 
+                        # Independent Cyber-Physical Residual IDS Evaluation
+                        alerts: List[Dict[str, Any]] = []
+                        if reported_vs_physics and reported_vs_physics["residual_delta"] >= 1.2:
+                            alerts.append(
+                                {
+                                    "id": "IDS-FDI-001",
+                                    "severity": "CRITICAL",
+                                    "mitre_ics": spoof_state.get("mitre_ics") or "T0856",
+                                    "title": f"Sensor Spoofing Detected on {reported_vs_physics['tag']}",
+                                    "detail": (
+                                        f"OT Modbus/OPC-UA reports {reported_vs_physics['ot_reported']}% "
+                                        f"while independent SI mass-balance physics measures "
+                                        f"{reported_vs_physics['physics_actual']}% "
+                                        f"(Δ {reported_vs_physics['residual_delta']}%)."
+                                    ),
+                                    "cue_feed": "CAM-CRUDE-WALK",
+                                    "recommended_action": "Isolate compromised PLC gateway, verify tank radar gauges visually via CAM-CRUDE-WALK, and restore nominal crude balance.",
+                                }
+                            )
+
+                        # Check if a critical unit is currently offline after an external OT write
+                        recent_ot_trips = [
+                            e for e in list(audit_log)[-15:]
+                            if e.get("protocol") in ("modbus", "opcua")
+                            and any(v is True for v in (e.get("controls_patch") or {}).get("set_unit_offline", {}).values())
+                        ]
+                        if off_set and recent_ot_trips:
+                            last_trip = recent_ot_trips[-1]
+                            alerts.append(
+                                {
+                                    "id": "IDS-OT-WRITE-002",
+                                    "severity": "HIGH",
+                                    "mitre_ics": "T0855",
+                                    "title": f"Unauthorized {last_trip['protocol'].upper()} Unit Trip ({', '.join(sorted(off_set))})",
+                                    "detail": f"{last_trip['detail']}; North Crude net flow {(zb.get('crude') or {}).get('net_flow_bpcd', 0):+,.0f} BPCD.",
+                                    "cue_feed": "CAM-VPS5-HEATER" if "VPS-5" in off_set else "CAM-PAD1-RACK",
+                                    "recommended_action": "Verify MOC authorization for OT write, inspect VPS-5 firebox FLIR cam, and restore unit coil if unauthorized.",
+                                }
+                            )
+
+                        if vals["VPS5TubeSkinF"] >= 815.0 or bool(heater.get("coking_alarm")):
+                            alerts.append(
+                                {
+                                    "id": "IDS-COKE-003",
+                                    "severity": "HIGH",
+                                    "mitre_ics": "T0836",
+                                    "title": f"VPS-5 Heater Tube-Skin Coking Risk ({vals['VPS5TubeSkinF']:.1f}°F)",
+                                    "detail": (
+                                        f"Native FMU tube skin exceeded 815°F coking threshold "
+                                        f"(duty {heater.get('duty_mw', 0)} MW, fouling {(st.get('calibration') or {}).get('hx_fouling_factor', 0)})."
+                                    ),
+                                    "cue_feed": "CAM-VPS5-HEATER",
+                                    "recommended_action": "Inspect CAM-VPS5-HEATER thermogram, derate crude charge, and run Warp wp.Tape fouling recalibration.",
+                                }
+                            )
+
+                        fence_feed = next((f for f in (st.get("sensor_feeds") or {}).get("feeds", []) if f.get("id") == "SNS-H2S-FENCE"), None)
+                        fence_h2s = float(((fence_feed or {}).get("telemetry") or {}).get("h2s_ppm", 0.0))
+                        if fence_h2s >= 10.0 or vals["PlumeMaxPPM"] >= 45.0:
+                            alerts.append(
+                                {
+                                    "id": "IDS-PLUME-004",
+                                    "severity": "HIGH",
+                                    "mitre_ics": "T0831",
+                                    "title": f"Hazardous Relief Plume / Fence-Line H₂S ({fence_h2s:.1f} ppm)",
+                                    "detail": f"FL-MAIN flaring {vals['FlareMSCFH']:.0f} MSCFH; Warp 1.20 plume peak {vals['PlumeMaxPPM']:.1f} ppm ({plume.get('plume_extent_m', 0)}m).",
+                                    "cue_feed": "CAM-FLARE-IR",
+                                    "recommended_action": "Verify CAM-FLARE-IR and downwind fence-line H₂S sniffer; engage flare gas recovery and shelter downwind crews.",
+                                }
+                            )
+
+                        crude_hh = (zb.get("crude") or {}).get("hours_to_hh_90")
+                        if vals["CrudeZoneFillPct"] >= 85.0 or (crude_hh is not None and float(crude_hh) <= 48.0):
+                            alerts.append(
+                                {
+                                    "id": "IDS-ULLAGE-005",
+                                    "severity": "WARN",
+                                    "mitre_ics": "T0826",
+                                    "title": f"North Crude High-High Ullage Approach ({vals['CrudeZoneFillPct']:.1f}%)",
+                                    "detail": f"Estimated {crude_hh}h until 90% HH alarm at current net accumulation.",
+                                    "cue_feed": "CAM-CRUDE-WALK",
+                                    "recommended_action": "Trim crude receipt nomination or restore downstream CDU capacity.",
+                                }
+                            )
+
+                        sev_rank = {"CRITICAL": 3, "HIGH": 2, "WARN": 1, "OK": 0}
+                        highest = max((a["severity"] for a in alerts), key=lambda s: sev_rank.get(s, 0), default="OK")
+                        ids_state.update(
+                            {
+                                "status": "ALERT" if alerts else "NOMINAL",
+                                "alert_count": len(alerts),
+                                "highest_severity": highest,
+                                "spoof": dict(spoof_state),
+                                "reported_vs_physics": reported_vs_physics,
+                                "alerts": alerts,
+                                "updated_ts": round(time.time(), 3),
+                            }
+                        )
+
                         gateway_status["synced_ticks"] += 1
-                        gateway_status["latest_registers"] = vals
+                        gateway_status["latest_registers"] = ot_vals
+                        gateway_status["physics_registers"] = vals
                         gateway_status["mass_closure_err_pct"] = vals["MassClosureErrPct"]
-                        gateway_status["residual_alarm"] = vals["MassClosureErrPct"] > 1.0
+                        gateway_status["residual_alarm"] = bool(alerts) or vals["MassClosureErrPct"] > 1.0
+                        gateway_status["spoof_active"] = bool(spoof_state["active"])
+                        gateway_status["ids_alert_count"] = len(alerts)
                 except Exception as exc:
                     gateway_status["last_error"] = str(exc)
                 await asyncio.sleep(0.5)

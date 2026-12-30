@@ -204,6 +204,23 @@ async def run_whatif_simulation(
     )
 
 
+@mcp.tool()
+async def get_cyber_ids_status() -> str:
+    """Return live Physics-Residual IDS alerts (MITRE ATT&CK for ICS), FDI spoof reported-vs-physics delta, active Cyber Lab drill, and OT audit."""
+    res = await _get(f"{COSIM_URL}/api/cyber/status")
+    return json.dumps(res, indent=2)
+
+
+@mcp.tool()
+async def run_or_contain_cyber_drill(action: str = "contain", scenario_id: str = "") -> str:
+    """Trigger one of the 4 live Cyber Lab drills ('modbus_vps5_trip', 'tank_fdi_spoof', 'heater_coking_ramp', 'hurricane_flare_plume') or 'contain' to restore nominal state."""
+    if action.strip().lower() == "contain":
+        res = await _post(f"{COSIM_URL}/api/cyber/contain", {"reset_sim": True})
+        return json.dumps({"contained": True, "cyber_lab": res.get("cyber_lab")}, indent=2)
+    res = await _post(f"{COSIM_URL}/api/cyber/scenario", {"scenario_id": scenario_id.strip(), "reset_first": True})
+    return json.dumps({"triggered": scenario_id, "cyber_lab": res.get("cyber_lab")}, indent=2)
+
+
 mcp_app = mcp.streamable_http_app()
 
 

@@ -324,7 +324,7 @@ function syncCameraBeacons(feedsBundle) {
   const alarmCount = feeds.filter((f) => f.alarm).length;
   const camTabBtn = document.getElementById("tab-btn-cams");
   if (camTabBtn) {
-    camTabBtn.textContent = alarmCount > 0 ? `Cams (${alarmCount}!)` : "Cams & IIoT";
+    camTabBtn.textContent = alarmCount > 0 ? `Cams (${alarmCount})` : "Cams";
     camTabBtn.classList.toggle("has-alarm", alarmCount > 0);
   }
 
@@ -341,6 +341,114 @@ function syncCameraBeacons(feedsBundle) {
     listEl.querySelectorAll(".feed-row").forEach((btn) => {
       btn.addEventListener("click", () => openCameraModal(btn.dataset.feed));
     });
+  }
+}
+
+function renderCyberLab(cyber) {
+  if (!cyber) return;
+  const ids = cyber.ids || {};
+  const alerts = ids.alerts || [];
+  const active = cyber.active_drill || null;
+  const rvp = ids.reported_vs_physics || {};
+
+  // Right-rail Cyber tab badge
+  const tabBtn = document.getElementById("tab-btn-cyber");
+  if (tabBtn) {
+    tabBtn.textContent = alerts.length > 0 ? `🛡 Cyber (${alerts.length})` : "🛡 Cyber";
+    tabBtn.classList.toggle("has-alarm", alerts.length > 0);
+  }
+
+  // Highlight active drill button
+  document.querySelectorAll("#cyber-drill-buttons button").forEach((b) => {
+    b.classList.toggle("active-drill", Boolean(active && active.id === b.dataset.scenario));
+  });
+
+  const noteEl = document.getElementById("cyber-active-note");
+  if (noteEl) {
+    noteEl.innerHTML = active
+      ? `Active Drill: <strong>${active.name}</strong> (<code>MITRE ${active.mitre_ics}</code>)`
+      : "Launch any drill above to inject real Modbus/FDI/FMU/Warp anomalies and observe independent IDS detection.";
+  }
+
+  // IDS status pill
+  const pill = document.getElementById("ids-status-pill");
+  if (pill) {
+    const sev = (ids.highest_severity || "OK").toUpperCase();
+    pill.textContent = alerts.length > 0 ? `${sev} · ${alerts.length}` : "NOMINAL";
+    pill.className = `sev-pill ${sev === "CRITICAL" ? "sev-critical" : sev === "HIGH" ? "sev-high" : sev === "WARN" ? "sev-warn" : "sev-ok"}`;
+  }
+
+  // FDI Reported vs. True Physics comparison box
+  const spoofBox = document.getElementById("ids-spoof-compare");
+  if (spoofBox) {
+    if (rvp && rvp.tag) {
+      spoofBox.style.display = "block";
+      spoofBox.innerHTML = `
+        <div class="sc-row"><span>OT Modbus/OPC-UA (${rvp.tag}):</span><strong>${rvp.ot_reported}%</strong></div>
+        <div class="sc-row"><span>Independent SI Physics:</span><strong>${rvp.physics_actual}%</strong></div>
+        <div class="sc-delta">🚨 FDI RESIDUAL DELTA: ${rvp.residual_delta}% (MITRE T0856)</div>
+      `;
+    } else {
+      spoofBox.style.display = "none";
+    }
+  }
+
+  // Structured IDS alerts list
+  const listEl = document.getElementById("ids-alerts-list");
+  if (listEl) {
+    if (!alerts.length) {
+      listEl.innerHTML = `<div class="note-box">No active cyber-physical anomalies detected.</div>`;
+    } else {
+      listEl.innerHTML = alerts.map((a) => {
+        const cls = a.severity === "CRITICAL" ? "sev-critical" : a.severity === "HIGH" ? "sev-high" : "sev-warn";
+        return `<div class="ids-alert-card">
+          <div class="ids-alert-head">
+            <span class="sev-pill ${cls}">${a.severity} · ${a.mitre_ics}</span>
+            <button class="btn-subtle btn-xs" data-cue-feed="${a.cue_feed || "CAM-FLARE-IR"}">📷 ${a.cue_feed || "Cam"}</button>
+          </div>
+          <div class="ids-alert-title">${a.title}</div>
+          <div class="ids-alert-detail">${a.detail}</div>
+        </div>`;
+      }).join("");
+      listEl.querySelectorAll("button[data-cue-feed]").forEach((btn) => {
+        btn.addEventListener("click", () => openCameraModal(btn.dataset.cueFeed));
+      });
+    }
+  }
+
+  // OT Protocol Write Audit list
+  const audEl = document.getElementById("ot-audit-list");
+  if (audEl) {
+    const evs = (cyber.audit_recent || []).slice().reverse();
+    if (!evs.length) {
+      audEl.innerHTML = `<div class="note-box">No external OT writes audited yet.</div>`;
+    } else {
+      audEl.innerHTML = evs.map((e) =>
+        `<div class="audit-row"><span class="audit-proto">[${String(e.protocol || "ot").toUpperCase()}]</span> ${e.detail}</div>`
+      ).join("");
+    }
+  }
+
+  // Top-center slim IDS Alert Banner
+  const banner = document.getElementById("ids-banner");
+  const insp = document.getElementById("inspector-card");
+  const camEl = document.getElementById("camera-modal");
+  if (banner) {
+    if (alerts.length > 0) {
+      const top = alerts[0];
+      const cls = top.severity === "CRITICAL" ? "sev-critical" : top.severity === "HIGH" ? "sev-high" : "sev-warn";
+      document.getElementById("ids-banner-sev").textContent = `${top.severity} · ${top.mitre_ics}`;
+      document.getElementById("ids-banner-sev").className = `sev-pill ${cls}`;
+      document.getElementById("ids-banner-msg").textContent = top.title;
+      banner.dataset.cueFeed = top.cue_feed || active?.cue_feed || "CAM-FLARE-IR";
+      banner.style.display = "flex";
+      if (insp) insp.classList.add("below-banner");
+      if (camEl) camEl.classList.add("below-banner");
+    } else {
+      banner.style.display = "none";
+      if (insp) insp.classList.remove("below-banner");
+      if (camEl) camEl.classList.remove("below-banner");
+    }
   }
 }
 
@@ -608,6 +716,7 @@ function renderTelemetry(st) {
   updateWindArrow(st.weather);
   renderTrendChart(st.history);
   syncCameraBeacons(st.sensor_feeds);
+  renderCyberLab(st.cyber_lab);
   updatePlume3D(pl);
   renderInspector();
 }
@@ -815,7 +924,10 @@ function wireUI() {
 
   const renderInlineMd = (s) => {
     const codeSpans = [];
-    let out = escapeHtml(s).replace(/`([^`\n]+)`/g, (_, code) => {
+    let out = escapeHtml(s)
+      .replace(/\$\\Delta\$/g, "Δ")
+      .replace(/\$\\mu\$/g, "µ")
+      .replace(/`([^`\n]+)`/g, (_, code) => {
       const idx = codeSpans.push(`<code>${code}</code>`) - 1;
       return `\u0000CODE${idx}\u0000`;
     });
@@ -1022,6 +1134,51 @@ function wireUI() {
     b.addEventListener("click", () => sendChatQuestion(b.dataset.q));
   });
   refreshLlmStatus();
+
+  // Cyber Lab 1-click scenarios, containment & Agentic Copilot Triage
+  const triggerCyberDrill = async (scenarioId) => {
+    const note = document.getElementById("cyber-active-note");
+    if (note) note.textContent = `Injecting ${scenarioId}…`;
+    try {
+      const st = await postJson("/api/cyber/scenario", { scenario_id: scenarioId, reset_first: true });
+      renderTelemetry(st);
+      const cue = st.cyber_lab?.active_drill?.cue_feed;
+      if (cue) openCameraModal(cue);
+    } catch (err) {
+      if (note) note.textContent = `Drill error: ${err}`;
+    }
+  };
+  const containCyberDrill = async () => {
+    const note = document.getElementById("cyber-active-note");
+    if (note) note.textContent = "Containing attack & restoring plant…";
+    try {
+      const st = await postJson("/api/cyber/contain", { reset_sim: true });
+      renderTelemetry(st);
+    } catch (err) {
+      if (note) note.textContent = `Contain error: ${err}`;
+    }
+  };
+  const triageWithCopilot = () => {
+    const active = state.live?.cyber_lab?.active_drill;
+    const prompt = active?.triage_prompt
+      || "Call `get_cyber_ids_status` and `get_ot_protocol_audit`, then give me an OT-SOC triage summary of any active alerts or confirm nominal status in Markdown.";
+    chatDrawer.style.display = "flex";
+    layoutFloatingModals();
+    refreshLlmStatus();
+    sendChatQuestion(prompt);
+  };
+
+  document.querySelectorAll("#cyber-drill-buttons button").forEach((btn) => {
+    btn.addEventListener("click", () => triggerCyberDrill(btn.dataset.scenario));
+  });
+  document.getElementById("btn-cyber-contain")?.addEventListener("click", containCyberDrill);
+  document.getElementById("btn-cyber-triage")?.addEventListener("click", triageWithCopilot);
+  document.getElementById("btn-ids-contain")?.addEventListener("click", containCyberDrill);
+  document.getElementById("btn-ids-triage")?.addEventListener("click", triageWithCopilot);
+  document.getElementById("btn-ids-cam")?.addEventListener("click", () => {
+    const cue = document.getElementById("ids-banner")?.dataset.cueFeed || "CAM-FLARE-IR";
+    openCameraModal(cue);
+  });
 
   document.getElementById("btn-toggle-plume").addEventListener("click", (e) => {
     state.showPlume = !state.showPlume;
