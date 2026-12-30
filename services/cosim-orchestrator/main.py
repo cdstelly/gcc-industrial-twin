@@ -499,6 +499,184 @@ async def get_sensor_feeds():
     return st["sensor_feeds"]
 
 
+async def _execute_agentic_tool(name: str, args: Dict[str, Any]):
+    """Execute one of the 10 live agentic plant tools directly against the running co-sim engine."""
+    assert rt.plant is not None
+    actions: List[Dict[str, Any]] = []
+
+    if name == "get_plant_overview":
+        st = rt.build_state_payload()
+        res = {
+            "clock": st.get("clock"),
+            "offline_units": st.get("offline_units"),
+            "utilities": st.get("utilities"),
+            "thermo_cuts_mass_frac": (st.get("thermo") or {}).get("cuts_mass_frac"),
+            "steam": st.get("steam"),
+            "vps5_fmu": (st.get("fmu") or {}).get("vps5_fired_heater"),
+            "plume": {
+                k: (st.get("plume") or {}).get(k)
+                for k in ("device", "max_conc_ppm", "plume_extent_m", "wind_ms", "wind_dir_deg")
+            },
+        }
+        return res, actions, f"sim {st['clock']['sim_hours']:.2f}h · {st['utilities']['crude_charge_bpcd']:,.0f} BPCD"
+
+    if name == "get_tank_ullage_horizons":
+        st = rt.build_state_payload()
+        zb = st.get("zone_balances") or {}
+        zone = str(args.get("zone") or "all").strip().lower()
+        if zone and zone != "all":
+            matched = {k: v for k, v in zb.items() if zone in k.lower()}
+            zb = matched or zb
+        return {"clock": st.get("clock"), "zone_balances": zb}, actions, f"{len(zb)} tank zone(s)"
+
+    if name == "inspect_tank":
+        idx = int(args.get("tank_index", 0))
+        tanks_meta = rt.geo.get("tanks") or []
+        st = rt.build_state_payload()
+        tl = st.get("tanks") or {}
+        if idx < 0 or idx >= len(tanks_meta):
+            return {"error": f"tank_index {idx} out of range (0..{len(tanks_meta)-1})"}, actions, "out of range"
+        t = tanks_meta[idx]
+        actions.append({"type": "focus_tank", "tank_index": idx})
+        res = {
+            "tank_index": idx,
+            "osm_id": t["osm_id"],
+            "zone": t["zone"],
+            "zone_key": t["zone_key"],
+            "diam_m": t["diam_m"],
+            "height_m": t["height_m"],
+            "capacity_bbl": t["cap_bbl"],
+            "live_fill_pct": tl["levels_pct"][idx],
+            "live_volume_bbl": tl["vol_bbl"][idx],
+            "hydrostatic_psi": tl["hydro_psi"][idx],
+            "net_flow_bpcd": tl["net_bpcd"][idx],
+        }
+        return res, actions, f"Tank #{idx} ({t['zone']}): {tl['levels_pct'][idx]}%, {tl['hydro_psi'][idx]} PSI"
+
+    if name == "inspect_unit":
+        uid = str(args.get("unit_id") or "").strip().upper()
+        st = rt.build_state_payload()
+        live = (st.get("units") or {}).get(uid)
+        if not live:
+            return {"error": f"Unknown unit '{uid}'", "available_units": sorted((st.get("units") or {}).keys())}, actions, "unknown unit"
+        meta = next((u for u in rt.units if u["id"].upper() == uid), None)
+        branch = next((p for p in (st.get("pipes") or []) if p.get("unit") == uid), None)
+        actions.append({"type": "focus_unit", "unit_id": uid})
+        res: Dict[str, Any] = {"unit_id": uid, "metadata": meta, "live": live, "pandapipes_branch": branch}
+        if uid == "VPS-5":
+            res["native_fmu"] = (st.get("fmu") or {}).get("vps5_fired_heater")
+        return res, actions, f"{uid}: {live['status']} · {live['flow_bpcd']:,.0f} BPCD"
+
+    if name == "get_pipe_hydraulics":
+        st = rt.build_state_payload()
+        kind = str(args.get("kind") or "trunk").strip().lower()
+        pipes = st.get("pipes") or []
+        if kind in ("trunk", "branch"):
+            pipes = [p for p in pipes if p.get("kind") == kind]
+        return {"hydraulics": st.get("hydraulics"), "pipes": pipes}, actions, f"{len(pipes)} {kind} pipes"
+
+    if name == "get_process_history":
+        st = rt.build_state_payload()
+        limit = max(1, min(60, int(args.get("limit") or 20)))
+        hist = (st.get("history") or [])[-limit:]
+        return {"clock": st.get("clock"), "samples": len(hist), "history": hist}, actions, f"{len(hist)} history samples"
+
+    if name == "get_ot_protocol_audit":
+        ot_h: Dict[str, Any] = {}
+        ot_a: Dict[str, Any] = {"count": 0, "events": []}
+        try:
+            async with httpx.AsyncClient(timeout=2.5) as client:
+                rh = await client.get(f"{OT_GATEWAY_URL}/health")
+                ra = await client.get(f"{OT_GATEWAY_URL}/audit")
+                if rh.status_code == 200:
+                    ot_h = rh.json()
+                if ra.status_code == 200:
+                    ot_a = ra.json()
+        except Exception:
+            pass
+        return {"gateway": ot_h, "audit": ot_a}, actions, f"{ot_a.get('count', 0)} OT audit events"
+
+    if name == "get_camera_and_sensor_feeds":
+        st = rt.build_state_payload()
+        feeds = st["sensor_feeds"]
+        uid = str(args.get("unit_id") or "").strip().upper()
+        if uid:
+            items = [f for f in feeds["feeds"] if f["unit_id"].upper() == uid or uid in f["id"].upper()]
+            return {"count": len(items), "feeds": items}, actions, f"{len(items)} feed(s) for {uid}"
+        return feeds, actions, f"{feeds['count']} feeds ({len(feeds['active_alarm_feeds'])} alarm)"
+
+    if name == "open_camera_view":
+        st = rt.build_state_payload()
+        feeds = st["sensor_feeds"]["feeds"]
+        fid = str(args.get("feed_id") or "").strip().upper()
+        matched = next((f for f in feeds if f["id"].upper() == fid), None)
+        if not matched:
+            matched = next((f for f in feeds if fid in f["id"].upper() or fid in f["unit_id"].upper()), feeds[0])
+        actions.append({"type": "open_camera", "feed_id": matched["id"]})
+        return {"opened_feed": matched}, actions, f"opened {matched['id']}"
+
+    if name == "run_whatif_simulation":
+        before = rt.build_state_payload()
+        step_hours = max(0.0, min(48.0, float(args.get("step_hours", 4.0))))
+        applied: Dict[str, Any] = {}
+        async with rt.lock:
+            if args.get("restore_all_online"):
+                rt.plant.offline_units.clear()
+                applied["restore_all_online"] = True
+            if args.get("set_offline"):
+                u = str(args["set_offline"]).strip().upper()
+                rt.plant.offline_units.add(u)
+                applied["set_offline"] = u
+            if args.get("toggle_outage"):
+                u = str(args["toggle_outage"]).strip().upper()
+                if u in rt.plant.offline_units:
+                    rt.plant.offline_units.remove(u)
+                else:
+                    rt.plant.offline_units.add(u)
+                applied["toggle_outage"] = u
+            if args.get("crude_charge_bpcd") is not None:
+                val = max(200000.0, min(720000.0, float(args["crude_charge_bpcd"])))
+                rt.plant.crude_charge_bpcd = val
+                applied["crude_charge_bpcd"] = val
+            if args.get("crude_api") is not None:
+                val = max(18.0, min(44.0, float(args["crude_api"])))
+                rt.plant.crude_api = val
+                applied["crude_api"] = val
+            if args.get("flare_override_mscfh") is not None:
+                val = max(0.0, float(args["flare_override_mscfh"]))
+                rt.flare_override_mscfh = val
+                applied["flare_override_mscfh"] = val
+
+            dt_s = step_hours * 3600.0
+            if dt_s > 0.0:
+                n_sub = max(1, min(60, int(dt_s / rt.clock.max_substep_s) + 1))
+                await rt.execute_step(dt_s, n_sub=n_sub, commit=True)
+            else:
+                await rt.execute_step(0.0, commit=False)
+            after = rt.build_state_payload()
+        if rt.ws_clients:
+            await rt._broadcast_ws(after)
+
+        res = {
+            "applied_controls": applied,
+            "stepped_hours": step_hours,
+            "before_sim_hours": before["clock"]["sim_hours"],
+            "after_sim_hours": after["clock"]["sim_hours"],
+            "offline_units": after["offline_units"],
+            "before_zones": {k: {"fill_pct": v["fill_pct"], "net_bpcd": v["net_flow_bpcd"]} for k, v in before["zone_balances"].items()},
+            "after_zones": after["zone_balances"],
+            "before_vps5_fmu": (before.get("fmu") or {}).get("vps5_fired_heater"),
+            "after_vps5_fmu": (after.get("fmu") or {}).get("vps5_fired_heater"),
+            "after_plume": {
+                k: (after.get("plume") or {}).get(k)
+                for k in ("max_conc_ppm", "plume_extent_m")
+            },
+        }
+        return res, actions, f"stepped +{step_hours:g}h ({', '.join(f'{k}={v}' for k, v in applied.items()) or 'baseline'})"
+
+    return {"error": f"Unknown tool '{name}'"}, actions, "unknown tool"
+
+
 class ChatRequest(BaseModel):
     question: str
     history: Optional[List[Dict[str, str]]] = None
@@ -534,6 +712,7 @@ async def plant_chat(req: ChatRequest):
         history=req.history,
         preferred_model=req.model,
         use_llm=req.use_llm,
+        tool_executor=_execute_agentic_tool,
     )
 
 

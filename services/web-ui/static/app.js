@@ -935,7 +935,7 @@ function wireUI() {
     return html.join("");
   };
 
-  const appendChat = (role, text, engineLabel = "") => {
+  const appendChat = (role, text, engineLabel = "", toolTrace = []) => {
     const box = document.getElementById("chat-messages");
     const div = document.createElement("div");
     div.className = `msg ${role === "user" ? "msg-user" : "msg-bot"}`;
@@ -944,6 +944,21 @@ function wireUI() {
       hdr.className = "msg-engine";
       hdr.textContent = engineLabel;
       div.appendChild(hdr);
+    }
+    if (Array.isArray(toolTrace) && toolTrace.length > 0) {
+      const row = document.createElement("div");
+      row.className = "tool-trace-row";
+      for (const t of toolTrace) {
+        const pill = document.createElement("span");
+        pill.className = "tool-pill";
+        const argPairs = Object.entries(t.arguments || {})
+          .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
+          .join(", ");
+        pill.textContent = `🔧 ${t.name}(${argPairs})`;
+        pill.title = t.summary || `${t.name}(${argPairs})`;
+        row.appendChild(pill);
+      }
+      div.appendChild(row);
     }
     const body = document.createElement("div");
     body.className = "msg-md";
@@ -976,7 +991,7 @@ function wireUI() {
         use_llm: true,
       });
       thinkingEl.remove();
-      appendChat("bot", res.answer, res.engine || "");
+      appendChat("bot", res.answer, res.engine || "", res.tool_trace || []);
       chatHistory.push({ role: "user", content: trimmed });
       chatHistory.push({ role: "assistant", content: res.answer });
       if (res.lmstudio_connected && res.model) {

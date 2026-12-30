@@ -158,6 +158,14 @@ html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: 
 .llm-status.online { color: var(--green); }
 .msg-engine { font-size: 9px; color: var(--cyan); font-family: ui-monospace, Menlo, monospace; margin-bottom: 3px; opacity: 0.9; }
 .msg-thinking { font-style: italic; color: var(--muted); }
+.tool-trace-row { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 6px; }
+.tool-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px;
+  color: #a7f3d0; background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 99px;
+  padding: 1px 7px; cursor: help; max-width: 100%;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 
 .chat-drawer {
   position: fixed; right: 346px; bottom: 12px; z-index: 30; width: 396px; height: 420px; max-height: calc(100vh - 90px);

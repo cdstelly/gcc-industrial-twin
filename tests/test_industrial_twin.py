@@ -327,15 +327,19 @@ def test_10_spatial_cameras_and_plant_chat():
     c_ot = post_json(f"{BASE}/api/chat", {"question": "Check Modbus and OPC-UA audit log", "use_llm": False})
     assert "OPC-UA" in c_ot["answer"] or "Modbus" in c_ot["answer"]
 
-    # 3b. Verify live LM Studio chat status (and live LLM response if connected)
+    # 3b. Verify live agentic LM Studio tool-calling (if connected)
     chat_st = get_json(f"{BASE}/api/chat/status")
     if chat_st.get("connected") and chat_st.get("loaded_model"):
+        assert chat_st.get("agentic_tools", 0) == 10
         c_llm = post_json(
             f"{BASE}/api/chat",
-            {"question": "In one short sentence, what is VPS-5's current heater tube skin temperature and fired duty?", "use_llm": True},
-            timeout=50,
+            {"question": "Use the inspect_tank tool to inspect tank 42 and state its zone, fill %, and hydrostatic PSI.", "use_llm": True},
+            timeout=75,
         )
         assert c_llm.get("lmstudio_connected") is True, f"Expected live LM Studio reply, got: {c_llm}"
+        assert c_llm.get("agentic") is True, f"Expected agentic=True, got: {c_llm}"
+        assert any(t["name"] == "inspect_tank" for t in c_llm.get("tool_trace", [])), f"Expected inspect_tank tool call: {c_llm}"
+        assert any(a["type"] == "focus_tank" and a["tank_index"] == 42 for a in c_llm.get("actions", []))
         assert len(c_llm["answer"]) > 15
 
     # 4. Verify web-ui nginx proxy to twin-mcp
