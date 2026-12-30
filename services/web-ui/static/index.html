@@ -153,7 +153,10 @@
       </div>
       <button id="btn-close-cam" class="btn-subtle">✕</button>
     </div>
-    <canvas id="cam-canvas" width="420" height="230"></canvas>
+    <div class="cam-stage">
+      <video id="cam-video" autoplay loop muted playsinline style="display:none;"></video>
+      <canvas id="cam-canvas" width="480" height="270"></canvas>
+    </div>
     <div id="cam-meta" class="cam-meta"></div>
   </div>
 
@@ -163,22 +166,28 @@
       <div>
         <span class="badge-ind">MCP + COPILOT</span>
         <strong>Plant Operations Chat</strong>
-        <div class="cam-sub">MCP Endpoint: <code>http://127.0.0.1:8096/mcp</code> · <span id="mcp-tool-count">9 tools</span></div>
+        <div class="cam-sub">
+          <span id="llm-status-badge" class="llm-status">Checking LM Studio…</span>
+          · MCP: <code>:8096/mcp</code>
+        </div>
       </div>
-      <button id="btn-close-chat" class="btn-subtle">✕</button>
+      <div style="display:flex;gap:4px;">
+        <button id="btn-clear-chat" class="btn-subtle" title="Clear conversation">Clear</button>
+        <button id="btn-close-chat" class="btn-subtle">✕</button>
+      </div>
     </div>
     <div id="chat-messages" class="chat-messages">
-      <div class="msg msg-bot">Ask about any tank (<code>tank 0</code>), unit (<code>VPS-5</code>), <code>ullage horizons</code>, <code>pipes</code>, <code>modbus audit</code>, <code>flare plume</code>, <code>history</code>, or <code>cameras</code>.</div>
+      <div class="msg msg-bot">Ask anything about Motiva Port Arthur — live tanks, <code>VPS-5</code> heater FMU, <code>pandapipes</code> ΔP, ullage horizons, Modbus/OPC-UA audit, Warp plume, or ask to open any FLIR/CCTV camera.</div>
     </div>
     <div class="chat-chips">
-      <button data-q="What are the tank ullage horizons?">Ullage</button>
-      <button data-q="Inspect VPS-5 status and heater skin">VPS-5</button>
-      <button data-q="Show me the flare camera">Flare Cam</button>
-      <button data-q="Show recent Modbus and OPC-UA audit events">OT Audit</button>
+      <button data-q="What are our tank ullage horizons and any risks right now?">Ullage</button>
+      <button data-q="Inspect VPS-5 status, fired duty, and heater tube skin">VPS-5</button>
+      <button data-q="Open the flare IR camera and summarize the current plume">Flare Cam</button>
+      <button data-q="Check recent Modbus and OPC-UA audit events">OT Audit</button>
     </div>
     <form id="chat-form" class="chat-form">
-      <input id="chat-input" type="text" placeholder="Ask about tanks, valves, tags, history, cameras…" autocomplete="off" />
-      <button type="submit" class="btn-accent">Send</button>
+      <input id="chat-input" type="text" placeholder="Ask LM Studio about tanks, valves, tags, history, cameras…" autocomplete="off" />
+      <button id="chat-send-btn" type="submit" class="btn-accent">Send</button>
     </form>
   </div>
 

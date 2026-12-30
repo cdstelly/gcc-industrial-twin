@@ -34,14 +34,14 @@ def get_json(url: str):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def post_json(url: str, payload: dict):
+def post_json(url: str, payload: dict, timeout: int = 20):
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -294,6 +294,16 @@ def test_10_spatial_cameras_and_plant_chat():
     feed_ids = {f["id"] for f in feeds_resp["feeds"]}
     assert {"CAM-FLARE-IR", "CAM-CRUDE-WALK", "CAM-VPS5-HEATER", "CAM-PAD1-RACK", "SNS-H2S-FENCE", "SNS-VIB-PUMP"} == feed_ids
 
+    # 1b. Verify all 4 visual camera 5-second MP4 loops are served by web-ui
+    cam_feeds = [f for f in feeds_resp["feeds"] if f["kind"].startswith("camera_")]
+    assert len(cam_feeds) == 4
+    for cf in cam_feeds:
+        assert cf.get("video_url", "").startswith("/media/cam-"), f"Missing video_url on {cf['id']}"
+        with urllib.request.urlopen(f"{UI}{cf['video_url']}", timeout=10) as vr:
+            assert vr.status == 200
+            blob = vr.read()
+            assert len(blob) > 100_000, f"MP4 too small for {cf['id']}: {len(blob)} bytes"
+
     # 2. Verify alarm cueing reacts when VPS-5 is tripped offline
     post_json(f"{BASE}/api/sim/controls", {"toggle_unit_outage": "VPS-5"})
     feeds_alarm = get_json(f"{BASE}/api/sensors/feeds")
@@ -301,21 +311,32 @@ def test_10_spatial_cameras_and_plant_chat():
     assert vps5_cam["alarm"] is True, f"Expected CAM-VPS5-HEATER alarm=True during VPS-5 outage: {vps5_cam}"
     post_json(f"{BASE}/api/sim/controls", {"toggle_unit_outage": "VPS-5"})  # restore
 
-    # 3. Verify Plant Operations Copilot Chat queries + structured UI actions
-    c_vps5 = post_json(f"{BASE}/api/chat", {"question": "Inspect VPS-5 heater status and tube skin"})
+    # 3. Verify fast deterministic chat + structured UI actions
+    c_vps5 = post_json(f"{BASE}/api/chat", {"question": "Inspect VPS-5 heater status and tube skin", "use_llm": False})
     assert "VPS-5" in c_vps5["answer"]
     assert any(a["type"] == "focus_unit" and a["unit_id"] == "VPS-5" for a in c_vps5.get("actions", []))
 
-    c_tank = post_json(f"{BASE}/api/chat", {"question": "Show tank 0 level and hydrostatic head"})
+    c_tank = post_json(f"{BASE}/api/chat", {"question": "Show tank 0 level and hydrostatic head", "use_llm": False})
     assert "Tank #0" in c_tank["answer"] or "tank 0" in c_tank["answer"].lower()
     assert any(a["type"] == "focus_tank" and a["tank_index"] == 0 for a in c_tank.get("actions", []))
 
-    c_cam = post_json(f"{BASE}/api/chat", {"question": "Open the flare IR camera feed"})
+    c_cam = post_json(f"{BASE}/api/chat", {"question": "Open the flare IR camera feed", "use_llm": False})
     assert "CAM-FLARE-IR" in c_cam["answer"]
     assert any(a["type"] == "open_camera" and a["feed_id"] == "CAM-FLARE-IR" for a in c_cam.get("actions", []))
 
-    c_ot = post_json(f"{BASE}/api/chat", {"question": "Check Modbus and OPC-UA audit log"})
+    c_ot = post_json(f"{BASE}/api/chat", {"question": "Check Modbus and OPC-UA audit log", "use_llm": False})
     assert "OPC-UA" in c_ot["answer"] or "Modbus" in c_ot["answer"]
+
+    # 3b. Verify live LM Studio chat status (and live LLM response if connected)
+    chat_st = get_json(f"{BASE}/api/chat/status")
+    if chat_st.get("connected") and chat_st.get("loaded_model"):
+        c_llm = post_json(
+            f"{BASE}/api/chat",
+            {"question": "In one short sentence, what is VPS-5's current heater tube skin temperature and fired duty?", "use_llm": True},
+            timeout=50,
+        )
+        assert c_llm.get("lmstudio_connected") is True, f"Expected live LM Studio reply, got: {c_llm}"
+        assert len(c_llm["answer"]) > 15
 
     # 4. Verify web-ui nginx proxy to twin-mcp
     proxy_mcp = get_json(f"{UI}/mcp-api/health")

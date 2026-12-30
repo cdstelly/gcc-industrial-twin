@@ -321,6 +321,21 @@ function syncCameraBeacons(feedsBundle) {
 function openCameraModal(feedId) {
   state.activeFeedId = feedId;
   document.getElementById("camera-modal").style.display = "block";
+  const feeds = state.live?.sensor_feeds?.feeds || [];
+  const f = feeds.find((x) => x.id === feedId);
+  const vid = document.getElementById("cam-video");
+  if (vid && f?.video_url) {
+    if (vid.dataset.src !== f.video_url) {
+      vid.dataset.src = f.video_url;
+      vid.src = f.video_url;
+      if (f.poster_url) vid.poster = f.poster_url;
+    }
+    vid.style.display = "block";
+    vid.play().catch(() => {});
+  } else if (vid) {
+    vid.pause();
+    vid.style.display = "none";
+  }
   renderLiveCameraCanvas();
 }
 
@@ -330,7 +345,7 @@ function renderLiveCameraCanvas() {
   if (!f) return;
   document.getElementById("cam-title").textContent = `${f.id} — ${f.name}`;
   document.getElementById("cam-mount").textContent = `${f.mount} · ${f.stream_url}`;
-  document.getElementById("cam-badge").textContent = f.alarm ? "ALARM CUE" : (f.kind === "camera_flir" ? "FLIR IR" : f.kind === "camera_cctv" ? "CCTV PTZ" : "IIoT EDGE");
+  document.getElementById("cam-badge").textContent = f.alarm ? "ALARM CUE" : (f.kind === "camera_flir" ? "FLIR IR · 5s LOOP" : f.kind === "camera_cctv" ? "CCTV PTZ · 5s LOOP" : "IIoT EDGE");
   document.getElementById("cam-meta").textContent =
     `Metric: ${f.primary_metric}` + (f.alarm_reason ? ` | ALERT: ${f.alarm_reason}` : " | Status: NOMINAL");
 
@@ -340,68 +355,87 @@ function renderLiveCameraCanvas() {
   const t = camAnimFrame * 0.06;
   ctx.clearRect(0, 0, W, H);
 
-  if (f.render_mode === "flir_flare") {
-    const grd = ctx.createLinearGradient(0, 0, 0, H);
-    grd.addColorStop(0, "#0b0426"); grd.addColorStop(1, "#1e1b4b");
-    ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
-    // Flare stack derrick
-    ctx.fillStyle = "#312e81"; ctx.fillRect(W * 0.34, H * 0.56, 14, H * 0.44);
-    const rate = Number(f.telemetry?.flare_mscfh || 14);
-    const wind = Number(f.telemetry?.wind_mph || 10);
-    const len = Math.min(210, 42 + rate * 0.9);
-    for (let i = 0; i < 16; i++) {
-      const frac = i / 16;
-      const x = W * 0.35 + 7 + frac * len + Math.sin(t * 2.2 + i) * (4 + wind * 0.2);
-      const y = H * 0.55 - frac * 55 + Math.cos(t * 1.8 + i) * 6;
-      const rad = (26 - frac * 14) * (1 + Math.min(0.8, rate / 180));
-      ctx.fillStyle = frac < 0.3 ? "rgba(254,240,138,0.85)" : frac < 0.65 ? "rgba(249,115,22,0.55)" : "rgba(239,68,68,0.22)";
-      ctx.beginPath(); ctx.arc(x, y, Math.max(4, rad), 0, Math.PI * 2); ctx.fill();
+  if (f.video_url) {
+    // Transparent live engineering HUD overlay on top of the 5-second Nano Banana looping MP4!
+    // Corner reticle brackets
+    ctx.strokeStyle = f.alarm ? "rgba(239,68,68,0.85)" : "rgba(34,211,238,0.55)";
+    ctx.lineWidth = 1.5;
+    const b = 16;
+    [[10, 10, 1, 1], [W - 10, 10, -1, 1], [10, H - 10, 1, -1], [W - 10, H - 10, -1, -1]].forEach(([x, y, sx, sy]) => {
+      ctx.beginPath(); ctx.moveTo(x + sx * b, y); ctx.lineTo(x, y); ctx.lineTo(x, y + sy * b); ctx.stroke();
+    });
+
+    // Subtle center thermal / optical crosshair
+    const cx = W * 0.5, cy = H * 0.5;
+    ctx.strokeStyle = "rgba(255,255,255,0.28)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx - 14, cy); ctx.lineTo(cx - 4, cy);
+    ctx.moveTo(cx + 4, cy); ctx.lineTo(cx + 14, cy);
+    ctx.moveTo(cx, cy - 14); ctx.lineTo(cx, cy - 4);
+    ctx.moveTo(cx, cy + 4); ctx.lineTo(cx, cy + 14);
+    ctx.stroke();
+
+    // FLIR ironbow temperature scale bar on right edge for thermal cameras
+    if (f.kind === "camera_flir") {
+      const gx = W - 26, gy = 38, gw = 10, gh = H - 88;
+      const grad = ctx.createLinearGradient(0, gy, 0, gy + gh);
+      grad.addColorStop(0.0, "#fef9c3");
+      grad.addColorStop(0.28, "#f97316");
+      grad.addColorStop(0.62, "#a855f7");
+      grad.addColorStop(1.0, "#1e1b4b");
+      ctx.fillStyle = grad;
+      ctx.fillRect(gx, gy, gw, gh);
+      ctx.strokeStyle = "rgba(255,255,255,0.5)";
+      ctx.strokeRect(gx, gy, gw, gh);
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "9px ui-monospace, Menlo, monospace";
+      const hiLabel = f.render_mode === "flir_heater"
+        ? `${Number(f.telemetry?.tube_skin_f || 745).toFixed(0)}°F`
+        : `${Number(f.telemetry?.flare_temp_f || 520).toFixed(0)}°F`;
+      ctx.fillText(hiLabel, gx - 34, gy + 8);
+      ctx.fillText("80°F", gx - 26, gy + gh);
     }
-  } else if (f.render_mode === "flir_heater") {
-    ctx.fillStyle = "#160728"; ctx.fillRect(0, 0, W, H);
-    const skin = Number(f.telemetry?.tube_skin_f || 745);
-    const hot = Math.max(0, Math.min(1, (skin - 300) / 550));
-    for (let i = 0; i < 10; i++) {
-      const x = 36 + i * 36;
-      const shimmer = Math.sin(t + i * 0.7) * 0.08;
-      const hue = Math.max(0, 55 - (hot + shimmer) * 55);
-      ctx.fillStyle = `hsl(${hue}, 95%, ${30 + hot * 42}%)`;
-      ctx.fillRect(x, 22, 18, H - 44);
-    }
-    ctx.fillStyle = "rgba(255,255,255,0.85)";
+
+    // Bottom live solver telemetry strip
+    ctx.fillStyle = "rgba(2, 6, 23, 0.72)";
+    ctx.fillRect(10, H - 34, W - 20, 24);
+    ctx.fillStyle = f.alarm ? "#fca5a5" : "#e2e8f0";
     ctx.font = "11px ui-monospace, Menlo, monospace";
-    ctx.fillText(`PEAK TUBE SKIN: ${skin.toFixed(1)} °F   DUTY: ${f.telemetry?.duty_mw ?? 0} MW`, 14, H - 10);
-  } else if (f.render_mode === "cctv_tank_walkway" || f.render_mode === "cctv_manifold") {
-    ctx.fillStyle = "#0b1322"; ctx.fillRect(0, 0, W, H);
-    const fill = Number(f.telemetry?.zone_fill_pct ?? f.telemetry?.export_fill_pct ?? 58);
-    // Tank silhouette + live sight-glass gauge
-    ctx.strokeStyle = "#64748b"; ctx.lineWidth = 2;
-    ctx.strokeRect(55, 45, 220, 145);
-    const lh = (Math.max(5, Math.min(98, fill)) / 100) * 141;
-    ctx.fillStyle = fill >= 90 ? "rgba(239,68,68,0.65)" : "rgba(56,189,248,0.48)";
-    ctx.fillRect(57, 188 - lh, 216, lh);
-    // Catwalk handrail lines
-    ctx.strokeStyle = "#94a3b8"; ctx.beginPath(); ctx.moveTo(20, 45); ctx.lineTo(395, 45); ctx.stroke();
-    ctx.fillStyle = "#e2e8f0"; ctx.font = "12px ui-monospace, Menlo, monospace";
-    ctx.fillText(`LEVEL: ${fill.toFixed(2)}%`, 290, 95);
-    ctx.fillText(`NET: ${fmt(f.telemetry?.net_flow_bpcd ?? f.telemetry?.export_bpcd ?? 0)} BPCD`, 290, 118);
+    let strip = `${f.primary_metric}`;
+    if (f.render_mode === "flir_flare") {
+      strip = `FLARE ${f.telemetry?.flare_mscfh ?? 0} MSCFH · PLUME ${f.telemetry?.plume_max_ppm ?? 0} ppm · WIND ${f.telemetry?.wind_mph ?? 10} mph @ ${f.telemetry?.wind_dir_deg ?? 155}°`;
+    } else if (f.render_mode === "flir_heater") {
+      strip = `COIL ${f.telemetry?.coil_out_f ?? 0}°F · SKIN ${f.telemetry?.tube_skin_f ?? 0}°F · DUTY ${f.telemetry?.duty_mw ?? 0} MW · FOUL ${f.telemetry?.fouling_factor ?? 0}`;
+    } else if (f.render_mode === "cctv_tank_walkway") {
+      strip = `CRUDE ZONE ${f.telemetry?.zone_fill_pct ?? 0}% (${f.telemetry?.zone_mmbbl ?? 0} MMBBL) · NET ${fmt(f.telemetry?.net_flow_bpcd ?? 0)} BPCD · HEAD ${f.telemetry?.max_hydro_psi ?? 0} PSI`;
+    } else if (f.render_mode === "cctv_manifold") {
+      strip = `EXPORT ${fmt(f.telemetry?.export_bpcd ?? 0)} BPCD · SOUTH TANK FARM ${f.telemetry?.export_fill_pct ?? 0}%`;
+    }
+    ctx.fillText(strip, 18, H - 18);
   } else {
+    // Opaque oscilloscope / waveform display for non-optical IIoT edge sensors
     ctx.fillStyle = "#06101f"; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = "rgba(148,163,184,0.12)"; ctx.lineWidth = 1;
+    for (let y = 45; y < H; y += 45) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); }
     const amp = Number(f.telemetry?.rms_mm_s ?? f.telemetry?.h2s_ppm ?? 2.0);
     ctx.strokeStyle = f.alarm ? "#ef4444" : "#22d3ee"; ctx.lineWidth = 2;
     ctx.beginPath();
     for (let x = 0; x < W; x += 4) {
-      const y = H * 0.5 + Math.sin(x * 0.06 + t * 2.5) * Math.min(80, amp * 8) + Math.sin(x * 0.19 - t * 4) * Math.min(24, amp * 3);
+      const y = H * 0.52 + Math.sin(x * 0.06 + t * 2.5) * Math.min(82, amp * 8) + Math.sin(x * 0.19 - t * 4) * Math.min(26, amp * 3);
       if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
+    ctx.fillStyle = "#e2e8f0"; ctx.font = "11px ui-monospace, Menlo, monospace";
+    ctx.fillText(`LIVE EDGE TELEMETRY: ${f.primary_metric}`, 14, H - 14);
   }
 
-  // Timestamp & REC OSD
-  ctx.fillStyle = "rgba(0,0,0,0.55)"; ctx.fillRect(8, 8, 225, 20);
-  ctx.fillStyle = f.alarm ? "#f87171" : "#34d399";
+  // Top-left REC + SimClock OSD
+  const blink = Math.floor(camAnimFrame / 18) % 2 === 0;
+  ctx.fillStyle = "rgba(2, 6, 23, 0.72)"; ctx.fillRect(14, 14, 248, 22);
+  ctx.fillStyle = f.alarm ? "#ef4444" : (blink ? "#34d399" : "#10b981");
   ctx.font = "10px ui-monospace, Menlo, monospace";
-  ctx.fillText(`● LIVE  ${f.id}  SIM ${(state.live?.clock?.sim_hours ?? 0).toFixed(2)}h`, 14, 21);
+  ctx.fillText(`${blink ? "●" : "○"} LIVE  ${f.id}  SIM ${(state.live?.clock?.sim_hours ?? 0).toFixed(2)}h`, 20, 29);
 }
 
 function updatePlume3D(plume) {
@@ -592,38 +626,103 @@ function wireUI() {
   });
   document.getElementById("btn-close-cam").addEventListener("click", () => {
     state.activeFeedId = null;
+    const vid = document.getElementById("cam-video");
+    if (vid) vid.pause();
     document.getElementById("camera-modal").style.display = "none";
   });
 
-  // Plant Copilot Chat Drawer
+  // Plant Copilot Chat Drawer (LM Studio multi-turn + deterministic fallback)
   const chatDrawer = document.getElementById("chat-drawer");
+  const chatHistory = [];
+  let activeLlmModel = null;
+
+  const refreshLlmStatus = async () => {
+    const badge = document.getElementById("llm-status-badge");
+    if (!badge) return;
+    try {
+      const st = await fetch("/api/chat/status").then((r) => r.json());
+      if (st.connected && st.loaded_model) {
+        activeLlmModel = st.loaded_model;
+        badge.textContent = `🟢 LM Studio: ${st.loaded_model}`;
+        badge.classList.add("online");
+      } else {
+        activeLlmModel = null;
+        badge.textContent = "⚡ Deterministic Telemetry (LM Studio offline)";
+        badge.classList.remove("online");
+      }
+    } catch {
+      badge.textContent = "⚡ Deterministic Telemetry";
+      badge.classList.remove("online");
+    }
+  };
+
   document.getElementById("btn-toggle-chat").addEventListener("click", () => {
-    chatDrawer.style.display = chatDrawer.style.display === "none" ? "flex" : "none";
+    const open = chatDrawer.style.display === "none";
+    chatDrawer.style.display = open ? "flex" : "none";
+    if (open) refreshLlmStatus();
   });
   document.getElementById("btn-close-chat").addEventListener("click", () => {
     chatDrawer.style.display = "none";
   });
-  const appendChat = (role, text) => {
+  document.getElementById("btn-clear-chat").addEventListener("click", () => {
+    chatHistory.length = 0;
+    document.getElementById("chat-messages").innerHTML =
+      `<div class="msg msg-bot">Conversation cleared. Live telemetry snapshot ready.</div>`;
+  });
+
+  const appendChat = (role, text, engineLabel = "") => {
     const box = document.getElementById("chat-messages");
     const div = document.createElement("div");
     div.className = `msg ${role === "user" ? "msg-user" : "msg-bot"}`;
-    div.textContent = text;
+    if (engineLabel) {
+      const hdr = document.createElement("div");
+      hdr.className = "msg-engine";
+      hdr.textContent = engineLabel;
+      div.appendChild(hdr);
+    }
+    const body = document.createElement("div");
+    body.textContent = text;
+    div.appendChild(body);
     box.appendChild(div);
     box.scrollTop = box.scrollHeight;
+    return div;
   };
+
   const sendChatQuestion = async (q) => {
-    if (!q.trim()) return;
-    appendChat("user", q);
+    const trimmed = q.trim();
+    if (!trimmed) return;
+    appendChat("user", trimmed);
+    const sendBtn = document.getElementById("chat-send-btn");
+    if (sendBtn) sendBtn.disabled = true;
+    const thinkingEl = appendChat("bot", activeLlmModel ? `Thinking with ${activeLlmModel}…` : "Querying live solvers…");
+    thinkingEl.classList.add("msg-thinking");
+
     try {
-      const res = await postJson("/api/chat", { question: q });
-      appendChat("bot", `[${res.engine}]\n${res.answer}`);
+      const res = await postJson("/api/chat", {
+        question: trimmed,
+        history: chatHistory.slice(-8),
+        model: activeLlmModel,
+        use_llm: true,
+      });
+      thinkingEl.remove();
+      appendChat("bot", res.answer, res.engine || "");
+      chatHistory.push({ role: "user", content: trimmed });
+      chatHistory.push({ role: "assistant", content: res.answer });
+      if (res.lmstudio_connected && res.model) {
+        activeLlmModel = res.model;
+        const badge = document.getElementById("llm-status-badge");
+        if (badge) { badge.textContent = `🟢 LM Studio: ${res.model}`; badge.classList.add("online"); }
+      }
       for (const act of res.actions || []) {
         if (act.type === "open_camera") openCameraModal(act.feed_id);
         if (act.type === "focus_unit") { state.selectedUnit = act.unit_id; state.selectedTank = null; renderInspector(); }
         if (act.type === "focus_tank") { state.selectedTank = act.tank_index; state.selectedUnit = null; renderInspector(); }
       }
     } catch (err) {
+      thinkingEl.remove();
       appendChat("bot", `Chat error: ${err}`);
+    } finally {
+      if (sendBtn) sendBtn.disabled = false;
     }
   };
   document.getElementById("chat-form").addEventListener("submit", (e) => {
@@ -636,6 +735,7 @@ function wireUI() {
   document.querySelectorAll(".chat-chips button").forEach((b) => {
     b.addEventListener("click", () => sendChatQuestion(b.dataset.q));
   });
+  refreshLlmStatus();
 
   document.getElementById("btn-toggle-plume").addEventListener("click", (e) => {
     state.showPlume = !state.showPlume;

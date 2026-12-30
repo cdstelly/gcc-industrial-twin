@@ -42,7 +42,7 @@ from motiva_data import (
     load_motiva_geospatial,
 )
 from shared.usd_simready import build_simready_usda, summarize_simready_usda
-from plant_chat import answer_plant_question
+from plant_chat import answer_plant_question, get_lmstudio_status
 from sensors_cameras import build_spatial_feeds
 from sim_clock import SimClock
 from thermo_props import get_thermo_capabilities
@@ -501,6 +501,15 @@ async def get_sensor_feeds():
 
 class ChatRequest(BaseModel):
     question: str
+    history: Optional[List[Dict[str, str]]] = None
+    model: Optional[str] = None
+    use_llm: bool = True
+
+
+@app.get("/api/chat/status")
+async def plant_chat_status():
+    _touch()
+    return await get_lmstudio_status()
 
 
 @app.post("/api/chat")
@@ -516,7 +525,16 @@ async def plant_chat(req: ChatRequest):
                 ot_audit = r.json()
     except Exception:
         pass
-    return await answer_plant_question(req.question, st, prof, st["sensor_feeds"], ot_audit)
+    return await answer_plant_question(
+        req.question,
+        st,
+        prof,
+        st["sensor_feeds"],
+        ot_audit,
+        history=req.history,
+        preferred_model=req.model,
+        use_llm=req.use_llm,
+    )
 
 
 @app.websocket("/ws/telemetry")

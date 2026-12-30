@@ -24,7 +24,7 @@ services:
     environment:
       WARP_SPATIAL_URL: http://warp-spatial:8091
       OT_GATEWAY_URL: http://ot-gateway:8095
-      LMSTUDIO_BASE_URL: ${LMSTUDIO_BASE_URL:-http://host.docker.internal:1234/v1}
+      LMSTUDIO_BASE_URL: ${LMSTUDIO_BASE_URL:-http://host.lima.internal:1234/v1}
       PHYSICSNEMO_URL: ${PHYSICSNEMO_URL:-}
       CACHE_DIR: /app/data_cache
       FMU_DIR: /app/fmus
