@@ -213,12 +213,55 @@ async def get_cyber_ids_status() -> str:
 
 @mcp.tool()
 async def run_or_contain_cyber_drill(action: str = "contain", scenario_id: str = "") -> str:
-    """Trigger one of the 4 live Cyber Lab drills ('modbus_vps5_trip', 'tank_fdi_spoof', 'heater_coking_ramp', 'hurricane_flare_plume') or 'contain' to restore nominal state."""
+    """Trigger one of the 6 live Cyber Lab drills ('modbus_vps5_trip', 'tank_fdi_spoof', 'heater_coking_ramp', 'hurricane_flare_plume', 'k101_surge_attack', 'psv_overpressure') or 'contain' to restore nominal state."""
     if action.strip().lower() == "contain":
         res = await _post(f"{COSIM_URL}/api/cyber/contain", {"reset_sim": True})
         return json.dumps({"contained": True, "cyber_lab": res.get("cyber_lab")}, indent=2)
     res = await _post(f"{COSIM_URL}/api/cyber/scenario", {"scenario_id": scenario_id.strip(), "reset_first": True})
     return json.dumps({"triggered": scenario_id, "cyber_lab": res.get("cyber_lab")}, indent=2)
+
+
+@mcp.tool()
+async def inspect_vps5_skid(tag: str = "") -> str:
+    """Inspect the Tier-2 VPS-5 Mega-CDU 14-asset Equipment Skid (pumps, ISA-75.01 valves, ht heat exchangers, H-101 FMU, C-101, PSV-101, K-101 compressor surge map)."""
+    skid = await _get(f"{COSIM_URL}/api/skid/vps5")
+    if tag:
+        u = tag.strip().upper()
+        eq = (skid.get("equipment_by_tag") or {}).get(u)
+        if not eq:
+            return json.dumps({"error": f"Unknown tag '{tag}'", "tags": list((skid.get("equipment_by_tag") or {}).keys())})
+        return json.dumps({"tag": u, "equipment": eq, "summary": skid.get("summary")}, indent=2)
+    return json.dumps(skid, indent=2)
+
+
+@mcp.tool()
+async def control_vps5_equipment(
+    fv101_pos_pct: Optional[float] = None,
+    xv101_open: Optional[bool] = None,
+    e102_fouling_rf: Optional[float] = None,
+    pv102_pos_pct: Optional[float] = None,
+    fv301_auto: Optional[bool] = None,
+    fv301_pos_pct: Optional[float] = None,
+    k101_discharge_throttle_pct: Optional[float] = None,
+    reset: Optional[bool] = None,
+) -> str:
+    """Adjust individual VPS-5 Equipment Skid valves, fouling, or compressor anti-surge loop and return updated skid & plant summary."""
+    body = {
+        k: v
+        for k, v in {
+            "fv101_pos_pct": fv101_pos_pct,
+            "xv101_open": xv101_open,
+            "e102_fouling_rf": e102_fouling_rf,
+            "pv102_pos_pct": pv102_pos_pct,
+            "fv301_auto": fv301_auto,
+            "fv301_pos_pct": fv301_pos_pct,
+            "k101_discharge_throttle_pct": k101_discharge_throttle_pct,
+            "reset": reset,
+        }.items()
+        if v is not None
+    }
+    res = await _post(f"{COSIM_URL}/api/skid/vps5/controls", body)
+    return json.dumps({"vps5_skid_summary": res["vps5_skid"]["summary"], "alarms": res["vps5_skid"]["alarms"]}, indent=2)
 
 
 mcp_app = mcp.streamable_http_app()

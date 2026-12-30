@@ -232,15 +232,17 @@ def _mcp_rpc(method: str, params: dict, session_id: str | None = None, req_id: i
 def test_09_twin_mcp_server_and_tools():
     h = get_json(f"{MCP}/health")
     assert h["status"] == "ok"
-    assert h["tool_count"] == 11, f"Expected 11 MCP tools, got {h}"
+    assert h["tool_count"] == 13, f"Expected 13 MCP tools, got {h}"
     assert "get_plant_overview" in h["tools"]
     assert "get_camera_and_sensor_feeds" in h["tools"]
     assert "run_whatif_simulation" in h["tools"]
     assert "get_cyber_ids_status" in h["tools"]
     assert "run_or_contain_cyber_drill" in h["tools"]
+    assert "inspect_vps5_skid" in h["tools"]
+    assert "control_vps5_equipment" in h["tools"]
 
     tools_rest = get_json(f"{MCP}/tools")
-    assert len(tools_rest["tools"]) == 11
+    assert len(tools_rest["tools"]) == 13
 
     # Real MCP Streamable HTTP JSON-RPC handshake + tools/call
     init_resp, sid = _mcp_rpc(
@@ -272,7 +274,7 @@ def test_09_twin_mcp_server_and_tools():
 
     list_resp, sid = _mcp_rpc("tools/list", {}, session_id=sid, req_id=2)
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 11
+    assert len(tool_names) == 13
     assert "inspect_unit" in tool_names
 
     call_resp, _ = _mcp_rpc(
@@ -332,7 +334,7 @@ def test_10_spatial_cameras_and_plant_chat():
     # 3b. Verify live agentic LM Studio tool-calling (if connected)
     chat_st = get_json(f"{BASE}/api/chat/status")
     if chat_st.get("connected") and chat_st.get("loaded_model"):
-        assert chat_st.get("agentic_tools", 0) == 12
+        assert chat_st.get("agentic_tools", 0) == 14
         c_llm = post_json(
             f"{BASE}/api/chat",
             {"question": "Use the inspect_tank tool to inspect tank 42 and state its zone, fill %, and hydrostatic PSI.", "use_llm": True},
@@ -346,7 +348,7 @@ def test_10_spatial_cameras_and_plant_chat():
 
     # 4. Verify web-ui nginx proxy to twin-mcp
     proxy_mcp = get_json(f"{UI}/mcp-api/health")
-    assert proxy_mcp["status"] == "ok" and proxy_mcp["tool_count"] == 11
+    assert proxy_mcp["status"] == "ok" and proxy_mcp["tool_count"] == 13
 
     # Leave clock running cleanly at 60x
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
@@ -383,6 +385,53 @@ def test_11_cyber_lab_fdi_spoof_and_ids():
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
 
 
+def test_12_vps5_equipment_skid_cascading_physics_and_attacks():
+    post_json(f"{BASE}/api/sim/clock", {"paused": True, "reset": True})
+
+    # 1. Verify 14-asset VPS-5 Skid + OpenUSD child prims + real fluids/ht solvers
+    skid = get_json(f"{BASE}/api/skid/vps5")
+    assert skid["summary"]["asset_count"] == 14
+    assert "fluids.control_valve" in skid["libraries"]["valves"]
+    assert "ht.hx" in skid["libraries"]["heat_exchangers"]
+    assert skid["equipment_by_tag"]["FV-101"]["metrics"]["isa75_cv"] > 50.0
+    assert skid["summary"]["k101_in_surge"] is False
+    assert skid["summary"]["psv_lifted"] is False
+
+    with urllib.request.urlopen(f"{BASE}/api/plant/openusd", timeout=15) as resp:
+        usda = resp.read().decode("utf-8")
+    assert 'def Scope "Equipment"' in usda
+    assert 'custom string dexpi:tag = "K-101"' in usda
+    assert 'custom string dexpi:tag = "PSV-101"' in usda
+
+    # 2. Cascading E-102 preheat fouling -> drops H-101 inlet temp & increases H-101 fired duty!
+    duty_clean = skid["equipment_by_tag"]["H-101"]["metrics"]["duty_mw"]
+    inlet_clean = skid["summary"]["preheat_out_f"]
+    fouled = post_json(f"{BASE}/api/skid/vps5/controls", {"e102_fouling_rf": 0.0028})
+    inlet_fouled = fouled["vps5_skid"]["summary"]["preheat_out_f"]
+    duty_fouled = fouled["vps5_skid"]["equipment_by_tag"]["H-101"]["metrics"]["duty_mw"]
+    assert inlet_fouled < inlet_clean - 25.0, f"Expected preheat drop under E-102 fouling: {inlet_clean} -> {inlet_fouled}"
+    assert duty_fouled > duty_clean + 15.0, f"Expected H-101 duty increase under E-102 fouling: {duty_clean} -> {duty_fouled}"
+
+    # 3. Equipment Cyber Attack #1: K-101 Compressor Surge -> fires IDS-SURGE-006 CRITICAL
+    surge = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "k101_surge_attack", "reset_first": True}, timeout=30)
+    assert surge["vps5_skid"]["summary"]["k101_in_surge"] is True
+    assert surge["vps5_skid"]["summary"]["k101_surge_margin_pct"] < 0.0
+    assert any(a["id"] == "IDS-SURGE-006" for a in surge["cyber_lab"]["ids"]["alerts"]), f"Missing IDS-SURGE-006: {surge['cyber_lab']['ids']}"
+
+    # 4. Equipment Cyber Attack #2: PSV-101 Overpressure Lift -> relieves into FL-MAIN & fires IDS-PSV-007 CRITICAL
+    psv = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "psv_overpressure", "reset_first": True}, timeout=30)
+    assert psv["vps5_skid"]["summary"]["psv_lifted"] is True
+    assert psv["vps5_skid"]["summary"]["psv_relief_mscfh"] > 50.0
+    assert psv["utilities"]["flare_mscfh"] > 60.0
+    assert any(a["id"] == "IDS-PSV-007" for a in psv["cyber_lab"]["ids"]["alerts"]), f"Missing IDS-PSV-007: {psv['cyber_lab']['ids']}"
+
+    # 5. Clean containment returns skid + plant to nominal
+    clean = post_json(f"{BASE}/api/cyber/contain", {"reset_sim": True}, timeout=30)
+    assert clean["vps5_skid"]["summary"]["alarm_count"] == 0
+    assert clean["cyber_lab"]["ids"]["alert_count"] == 0
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
+
+
 if __name__ == "__main__":
     tests = [
         test_01_health_and_solvers,
@@ -396,6 +445,7 @@ if __name__ == "__main__":
         test_09_twin_mcp_server_and_tools,
         test_10_spatial_cameras_and_plant_chat,
         test_11_cyber_lab_fdi_spoof_and_ids,
+        test_12_vps5_equipment_skid_cascading_physics_and_attacks,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)

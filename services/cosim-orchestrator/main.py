@@ -53,6 +53,7 @@ from plant_chat import answer_plant_question, get_lmstudio_status
 from sensors_cameras import build_spatial_feeds
 from sim_clock import SimClock
 from thermo_props import get_thermo_capabilities
+from vps5_skid import VPS5EquipmentSkid
 
 WARP_SPATIAL_URL = os.getenv("WARP_SPATIAL_URL", "http://warp-spatial:8091")
 OT_GATEWAY_URL = os.getenv("OT_GATEWAY_URL", "http://ot-gateway:8095")
@@ -78,6 +79,7 @@ class OrchestratorRuntime:
         self.weather: Dict[str, Any] = {}
         self.plant: Optional[IndustrialHydraulicPlant] = None
         self.fmu = FMIUnitRunner(fmu_dir=FMU_DIR)
+        self.vps5_skid = VPS5EquipmentSkid()
         self.last_fmu_state: Dict[str, Any] = {}
         self.last_plume: Dict[str, Any] = {}
         self.last_surrogate: Dict[str, Any] = {"available": False}
@@ -151,28 +153,52 @@ class OrchestratorRuntime:
         for _ in range(max(1, n_sub)):
             self.plant.step(sub_dt)
 
-        # Step FMPy / FMI-contract VPS-5 fired heater using live `pandapipes` mass flow & `thermo` Cp
+        # Step FMPy / FMI-contract VPS-5 fired heater using live `pandapipes` mass flow,
+        # `thermo` Cp, and cascading E-101/E-102 preheat outlet temperature from VPS-5 skid!
         vps5_bpcd = self.plant.unit_flow_bpcd.get("VPS-5", 0.0)
+        vps5_online = ("VPS-5" not in self.plant.offline_units) and self.vps5_skid.xv101_open
         rho = float(self.plant.last_thermo.get("rho_api_kg_m3", 868.0))
+        mu = float(self.plant.last_thermo.get("mu_pa_s", 0.0045))
         cp = float(self.plant.last_thermo.get("cp_j_kg_k", 2150.0))
-        vps5_kg_s = (vps5_bpcd * 0.158987294928 / 86400.0) * rho
+        vps5_kg_s = (vps5_bpcd * 0.158987294928 / 86400.0) * rho if vps5_online else 0.0
+        preheat_out_k = self.vps5_skid.compute_preheat_outlet_k(
+            crude_mdot_kg_s=vps5_kg_s,
+            crude_cp_j_kg_k=cp,
+            ambient_k=self.plant.ambient_temp_k,
+            vps5_online=vps5_online,
+        )
         self.last_fmu_state = self.fmu.do_step(
             current_time_s=self.clock.sim_time_s,
             dt_s=sim_dt_s,
             crude_mdot_kg_s=vps5_kg_s,
             crude_cp_j_kg_k=cp,
-            inlet_temp_k=503.0,  # ~446 F preheat outlet
+            inlet_temp_k=preheat_out_k,
             target_outlet_k=635.4,
             fouling_factor=self.plant.hx_fouling_factor,
             ambient_temp_k=self.plant.ambient_temp_k,
-            online="VPS-5" not in self.plant.offline_units,
+            online=vps5_online,
         )
 
-        flare_rate = (
+        # Evaluate Tier-2 14-asset VPS-5 Equipment Skid (pumps, ISA-75.01 valves, ht HX, K-101 surge, PSV-101 relief)
+        self.vps5_skid.step(
+            vps5_online="VPS-5" not in self.plant.offline_units,
+            crude_bpcd=vps5_bpcd,
+            crude_rho_kg_m3=rho,
+            crude_mu_pa_s=mu,
+            crude_cp_j_kg_k=cp,
+            ambient_k=self.plant.ambient_temp_k,
+            thermo=self.plant.last_thermo,
+            heater_fmu=self.last_fmu_state.get("vps5_fired_heater") or {},
+            cdu_temp_k=self.plant.unit_temp_k.get("VPS-5", 635.4),
+            cdu_press_bar=self.plant.unit_press_bar.get("VPS-5", 2.49),
+        )
+
+        base_flare = (
             self.flare_override_mscfh
             if self.flare_override_mscfh is not None
             else float(self.plant.last_utilities.get("flare_mscfh", 14.0))
         )
+        flare_rate = base_flare + float(self.vps5_skid.last_psv_flare_mscfh)
         await self._step_warp_plume(sim_dt_s, flare_rate)
         await self._query_physicsnemo_if_configured(
             self.last_fmu_state["vps5_fired_heater"]["duty_mw"],
@@ -210,8 +236,17 @@ class OrchestratorRuntime:
             "physicsnemo": self.last_surrogate,
             "history": list(self.history),
         }
-        if self.flare_override_mscfh is not None:
-            base["utilities"] = {**base["utilities"], "flare_mscfh": round(float(self.flare_override_mscfh), 1)}
+        if self.flare_override_mscfh is not None or self.vps5_skid.last_psv_flare_mscfh > 0.0:
+            base_fl = (
+                float(self.flare_override_mscfh)
+                if self.flare_override_mscfh is not None
+                else float(base["utilities"].get("flare_mscfh", 14.0))
+            )
+            base["utilities"] = {
+                **base["utilities"],
+                "flare_mscfh": round(base_fl + float(self.vps5_skid.last_psv_flare_mscfh), 1),
+            }
+        base["vps5_skid"] = self.vps5_skid.last_snapshot
         base["sensor_feeds"] = build_spatial_feeds(self.units, self.geo.get("tanks", []), base)
         base["cyber_lab"] = {
             "active_drill": self.active_cyber_drill,
@@ -370,6 +405,7 @@ async def update_clock(req: ClockPatch):
             rt.clock.reset()
             rt.plant.reset_inventories()
             rt.fmu.reset()
+            rt.vps5_skid.reset()
             rt.history.clear()
             rt.flare_override_mscfh = None
             rt.wind_override_mph = None
@@ -724,7 +760,106 @@ async def _execute_agentic_tool(name: str, args: Dict[str, Any]):
             "ids": out["cyber_lab"]["ids"],
         }, actions, f"triggered {sid}"
 
+    if name == "inspect_vps5_skid":
+        skid = rt.vps5_skid.last_snapshot
+        tag = str(args.get("tag") or "").strip().upper()
+        if tag:
+            eq = (skid.get("equipment_by_tag") or {}).get(tag)
+            if not eq:
+                return {"error": f"Unknown VPS-5 skid tag '{tag}'", "tags": list((skid.get("equipment_by_tag") or {}).keys())}, actions, "unknown tag"
+            actions.append({"type": "open_skid", "tag": tag})
+            return {"tag": tag, "equipment": eq, "summary": skid.get("summary")}, actions, f"{tag}: {eq['status']} ({eq['primary']})"
+        actions.append({"type": "open_skid", "tag": None})
+        return {
+            "skid_name": skid.get("skid_name"),
+            "libraries": skid.get("libraries"),
+            "summary": skid.get("summary"),
+            "alarms": skid.get("alarms"),
+            "equipment": [{k: e[k] for k in ("tag", "name", "dexpi_class", "status", "primary", "alarm_reason", "metrics")} for e in skid.get("equipment", [])],
+        }, actions, f"14 VPS-5 skid assets ({skid.get('summary', {}).get('alarm_count', 0)} alarm)"
+
+    if name == "control_vps5_equipment":
+        patch = VPS5SkidPatch(
+            p101a_speed_pct=args.get("p101a_speed_pct"),
+            p101b_running=args.get("p101b_running"),
+            xv101_open=args.get("xv101_open"),
+            fv101_pos_pct=args.get("fv101_pos_pct"),
+            e102_fouling_rf=args.get("e102_fouling_rf"),
+            fv105_auto=args.get("fv105_auto"),
+            fv105_pos_pct=args.get("fv105_pos_pct"),
+            pv102_pos_pct=args.get("pv102_pos_pct"),
+            fv301_auto=args.get("fv301_auto"),
+            fv301_pos_pct=args.get("fv301_pos_pct"),
+            k101_discharge_throttle_pct=args.get("k101_discharge_throttle_pct"),
+            reset=args.get("reset"),
+        )
+        out = await update_vps5_skid_controls(patch)
+        actions.append({"type": "open_skid", "tag": None})
+        return {"skid_summary": out["vps5_skid"]["summary"], "alarms": out["vps5_skid"]["alarms"]}, actions, f"updated VPS-5 skid ({out['vps5_skid']['summary']['alarm_count']} alarm)"
+
     return {"error": f"Unknown tool '{name}'"}, actions, "unknown tool"
+
+
+class VPS5SkidPatch(BaseModel):
+    p101a_speed_pct: Optional[float] = None
+    p101b_running: Optional[bool] = None
+    xv101_open: Optional[bool] = None
+    fv101_pos_pct: Optional[float] = None
+    e102_fouling_rf: Optional[float] = None
+    fv105_auto: Optional[bool] = None
+    fv105_pos_pct: Optional[float] = None
+    pv102_pos_pct: Optional[float] = None
+    fv301_auto: Optional[bool] = None
+    fv301_pos_pct: Optional[float] = None
+    k101_discharge_throttle_pct: Optional[float] = None
+    reset: Optional[bool] = None
+
+
+@app.get("/api/skid/vps5")
+async def get_vps5_skid():
+    _touch()
+    return rt.vps5_skid.last_snapshot
+
+
+@app.post("/api/skid/vps5/controls")
+async def update_vps5_skid_controls(req: VPS5SkidPatch):
+    _touch()
+    assert rt.plant is not None
+    async with rt.lock:
+        if req.reset:
+            rt.vps5_skid.reset()
+        if req.p101a_speed_pct is not None:
+            rt.vps5_skid.p101a_speed_pct = max(0.0, min(115.0, float(req.p101a_speed_pct)))
+        if req.p101b_running is not None:
+            rt.vps5_skid.p101b_running = bool(req.p101b_running)
+        if req.xv101_open is not None:
+            rt.vps5_skid.xv101_open = bool(req.xv101_open)
+        if req.fv101_pos_pct is not None:
+            rt.vps5_skid.fv101_pos_pct = max(0.0, min(100.0, float(req.fv101_pos_pct)))
+        if req.e102_fouling_rf is not None:
+            rt.vps5_skid.e102_fouling_rf = max(0.0, min(0.004, float(req.e102_fouling_rf)))
+        if req.fv105_auto is not None:
+            rt.vps5_skid.fv105_auto = bool(req.fv105_auto)
+        if req.fv105_pos_pct is not None:
+            rt.vps5_skid.fv105_pos_pct = max(0.0, min(100.0, float(req.fv105_pos_pct)))
+            if req.fv105_auto is None:
+                rt.vps5_skid.fv105_auto = False
+        if req.pv102_pos_pct is not None:
+            rt.vps5_skid.pv102_pos_pct = max(2.0, min(100.0, float(req.pv102_pos_pct)))
+        if req.fv301_auto is not None:
+            rt.vps5_skid.fv301_auto = bool(req.fv301_auto)
+        if req.fv301_pos_pct is not None:
+            rt.vps5_skid.fv301_pos_pct = max(0.0, min(100.0, float(req.fv301_pos_pct)))
+            if req.fv301_auto is None:
+                rt.vps5_skid.fv301_auto = False
+        if req.k101_discharge_throttle_pct is not None:
+            rt.vps5_skid.k101_discharge_throttle_pct = max(15.0, min(100.0, float(req.k101_discharge_throttle_pct)))
+
+        await rt.execute_step(10.0, n_sub=1, commit=False)
+        payload = rt.build_state_payload()
+    if rt.ws_clients:
+        await rt._broadcast_ws(payload)
+    return payload
 
 
 class CyberScenarioRequest(BaseModel):
@@ -741,6 +876,7 @@ async def _reset_plant_internal():
     rt.clock.reset()
     rt.plant.reset_inventories()
     rt.fmu.reset()
+    rt.vps5_skid.reset()
     rt.history.clear()
     rt.flare_override_mscfh = None
     rt.wind_override_mph = None
@@ -820,6 +956,20 @@ async def trigger_cyber_scenario(req: CyberScenarioRequest):
             rt.wind_override_dir_deg = 95.0
             rt.flare_override_mscfh = 220.0
             await rt.execute_step(900.0, n_sub=6, commit=True)
+
+    elif sid == "k101_surge_attack":
+        async with rt.lock:
+            rt.vps5_skid.fv301_auto = False
+            rt.vps5_skid.fv301_pos_pct = 0.0
+            rt.vps5_skid.k101_discharge_throttle_pct = 32.0
+            await rt.execute_step(300.0, n_sub=4, commit=True)
+
+    elif sid == "psv_overpressure":
+        async with rt.lock:
+            rt.vps5_skid.pv102_pos_pct = 8.0
+            rt.vps5_skid.fv105_auto = False
+            rt.vps5_skid.fv105_pos_pct = 92.0
+            await rt.execute_step(600.0, n_sub=6, commit=True)
 
     rt.active_cyber_drill = {
         "id": meta["id"],

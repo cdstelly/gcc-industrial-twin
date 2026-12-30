@@ -121,6 +121,28 @@ def build_simready_usda(
         )
         if rels:
             lines.append(f"            rel simready:outlets = [{', '.join(rels)}]")
+        # Tier-2 Equipment Skid Child Prims (OpenUSD hierarchical assembly under VPS_5)
+        if u["id"] == "VPS-5" and (live_state or {}).get("vps5_skid"):
+            skid_eq = ((live_state or {}).get("vps5_skid") or {}).get("equipment") or []
+            if skid_eq:
+                lines.append('            def Scope "Equipment"')
+                lines.append("            {")
+                for eq in skid_eq:
+                    eprim = _clean_prim_name(eq["tag"])
+                    lines.extend(
+                        [
+                            f'                def Xform "{eprim}"',
+                            "                {",
+                            f'                    custom string dexpi:tag = "{eq["tag"]}"',
+                            f'                    custom string dexpi:class = "{eq["dexpi_class"]}"',
+                            f'                    custom string simready:name = "{eq["name"]}"',
+                            f'                    custom string physics:status = "{eq["status"]}"',
+                            f'                    custom string physics:primary = "{eq["primary"]}"',
+                            f'                    custom bool physics:alarm = {"true" if eq.get("alarm") else "false"}',
+                            "                }",
+                        ]
+                    )
+                lines.append("            }")
         lines.append("        }")
 
     lines.extend(["    }", "", '    def Scope "StorageTanks"', "    {"])

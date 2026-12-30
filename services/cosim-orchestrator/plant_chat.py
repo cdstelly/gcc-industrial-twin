@@ -197,15 +197,52 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "trigger_or_contain_cyber_drill",
-            "description": "Launch one of the 4 Cyber Lab drills ('modbus_vps5_trip', 'tank_fdi_spoof', 'heater_coking_ramp', 'hurricane_flare_plume') OR contain & restore the plant ('contain'). Call ONLY when the operator explicitly asks to run or contain a cyber drill.",
+            "description": "Launch one of the 6 Cyber Lab drills ('modbus_vps5_trip', 'tank_fdi_spoof', 'heater_coking_ramp', 'hurricane_flare_plume', 'k101_surge_attack', 'psv_overpressure') OR contain & restore the plant ('contain'). Call ONLY when the operator explicitly asks to run or contain a cyber drill.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "description": "'trigger' or 'contain'."},
-                    "scenario_id": {"type": "string", "description": "When action='trigger': 'modbus_vps5_trip', 'tank_fdi_spoof', 'heater_coking_ramp', or 'hurricane_flare_plume'."},
+                    "scenario_id": {"type": "string", "description": "Scenario ID when action='trigger'."},
                     "reset_sim": {"type": "boolean", "description": "When action='contain', whether to reset SimClock & inventories (default true)."},
                 },
                 "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_vps5_skid",
+            "description": "Inspect the Tier-2 VPS-5 Mega-CDU 14-asset Equipment Skid (pumps P-101A/B, SIS ESDV XV-101, ISA-75.01 valves FV-101/FV-105/PV-102/FV-301, ht shell-and-tube preheat exchangers E-101/E-102/E-104, fired heater H-101 FMU, column C-101, relief valve PSV-101, and wet-gas compressor K-101 surge map).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tag": {"type": "string", "description": "Optional specific equipment tag (e.g. 'K-101', 'E-102', 'PSV-101', 'FV-101'). Omit for all 14 assets."}
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "control_vps5_equipment",
+            "description": "Adjust individual VPS-5 Equipment Skid valves, pumps, exchanger fouling, or compressor anti-surge loop (e.g. return FV-301 to AUTO, open PV-102, trip/open XV-101, foul E-102, or reset the skid).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "fv101_pos_pct": {"type": "number"},
+                    "xv101_open": {"type": "boolean"},
+                    "e102_fouling_rf": {"type": "number"},
+                    "fv105_auto": {"type": "boolean"},
+                    "fv105_pos_pct": {"type": "number"},
+                    "pv102_pos_pct": {"type": "number"},
+                    "fv301_auto": {"type": "boolean"},
+                    "fv301_pos_pct": {"type": "number"},
+                    "k101_discharge_throttle_pct": {"type": "number"},
+                    "reset": {"type": "boolean"},
+                },
+                "required": [],
             },
         },
     },

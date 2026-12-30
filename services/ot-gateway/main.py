@@ -513,8 +513,45 @@ async def run_gateway():
                                 }
                             )
 
+                        # Tier-2 VPS-5 Equipment Skid Alerts (Compressor Surge & PSV Relief Lift)
+                        skid_sum = (st.get("vps5_skid") or {}).get("summary") or {}
+                        skid_eq = (st.get("vps5_skid") or {}).get("equipment_by_tag") or {}
+                        if skid_sum.get("k101_in_surge"):
+                            k101_m = (skid_eq.get("K-101") or {}).get("metrics") or {}
+                            alerts.append(
+                                {
+                                    "id": "IDS-SURGE-006",
+                                    "severity": "CRITICAL",
+                                    "mitre_ics": "T0831",
+                                    "title": f"VPS-5 K-101 Wet Gas Compressor IN SURGE ({skid_sum.get('k101_surge_margin_pct')}%)",
+                                    "detail": (
+                                        f"Anti-surge recycle valve FV-301 pinned closed; K-101 vibration spiked to "
+                                        f"{k101_m.get('vibration_rms_mm_s', 0)} mm/s RMS at discharge {k101_m.get('discharge_f', 0)}°F."
+                                    ),
+                                    "cue_feed": "CAM-VPS5-HEATER",
+                                    "recommended_action": "Immediately return FV-301 anti-surge valve to AUTO (100% open) and open K-101 discharge throttle.",
+                                }
+                            )
+                        if skid_sum.get("psv_lifted"):
+                            c101_m = (skid_eq.get("C-101") or {}).get("metrics") or {}
+                            alerts.append(
+                                {
+                                    "id": "IDS-PSV-007",
+                                    "severity": "CRITICAL",
+                                    "mitre_ics": "T0836",
+                                    "title": f"VPS-5 PSV-101 Lifted ({skid_sum.get('psv_relief_mscfh')} MSCFH -> FL-MAIN)",
+                                    "detail": (
+                                        f"C-101 tower overhead reached {c101_m.get('overhead_press_bar', 0)} bar (>3.40 bar set pressure); "
+                                        f"relief gas dumping directly into FL-MAIN flare plume."
+                                    ),
+                                    "cue_feed": "CAM-FLARE-IR",
+                                    "recommended_action": "Open overhead pressure control valve PV-102, return fuel valve FV-105 to AUTO, and verify CAM-FLARE-IR.",
+                                }
+                            )
+
                         sev_rank = {"CRITICAL": 3, "HIGH": 2, "WARN": 1, "OK": 0}
-                        highest = max((a["severity"] for a in alerts), key=lambda s: sev_rank.get(s, 0), default="OK")
+                        alerts.sort(key=lambda a: sev_rank.get(a.get("severity", "OK"), 0), reverse=True)
+                        highest = alerts[0]["severity"] if alerts else "OK"
                         ids_state.update(
                             {
                                 "status": "ALERT" if alerts else "NOMINAL",

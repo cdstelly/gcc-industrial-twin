@@ -10,6 +10,7 @@ const state = {
   activeFeedId: null,
   selectedTank: null,
   selectedUnit: null,
+  selectedSkidTag: "K-101",
 };
 
 let scene, camera, renderer, controls, raycaster, mouse;
@@ -616,6 +617,121 @@ function updatePlume3D(plume) {
   if (instPlume.instanceColor) instPlume.instanceColor.needsUpdate = true;
 }
 
+function openSkidModal(tag = null) {
+  if (tag) state.selectedSkidTag = tag;
+  const el = document.getElementById("skid-modal");
+  if (!el) return;
+  el.style.display = "block";
+  renderSkidModal(state.live?.vps5_skid);
+}
+
+function renderSkidModal(skid) {
+  const modal = document.getElementById("skid-modal");
+  if (!modal || modal.style.display === "none" || !skid) return;
+  const byTag = skid.equipment_by_tag || {};
+  const sum = skid.summary || {};
+
+  if (!byTag[state.selectedSkidTag]) {
+    state.selectedSkidTag = (skid.alarms?.[0]?.tag) || "K-101";
+  }
+
+  const nodeColor = (tag) => {
+    const e = byTag[tag];
+    if (!e) return { stroke: "#475569", fill: "#0f172a", txt: "#94a3b8" };
+    if (e.alarm) return { stroke: "#ef4444", fill: "rgba(127,29,29,0.72)", txt: "#fecaca" };
+    if (e.status === "STOP" || e.status === "CLOSED" || e.status === "STANDBY" || e.status === "COOLDOWN") {
+      return { stroke: "#64748b", fill: "rgba(30,41,59,0.85)", txt: "#cbd5e1" };
+    }
+    return { stroke: "#22d3ee", fill: "rgba(15,23,42,0.92)", txt: "#e2e8f0" };
+  };
+
+  const psvLifted = Boolean(sum.psv_lifted);
+  const k101Surge = Boolean(sum.k101_in_surge);
+
+  const boxNode = (tag, x, y, w, h, sub) => {
+    const c = nodeColor(tag);
+    const sel = state.selectedSkidTag === tag;
+    const e = byTag[tag] || {};
+    const maxChars = Math.max(10, Math.floor((w - 8) / 4.8));
+    const primTxt = String(e.primary || "").slice(0, maxChars);
+    return `<g class="pid-node" data-skid-tag="${tag}">
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="${c.fill}" stroke="${sel ? "#f8fafc" : c.stroke}" stroke-width="${sel ? 2.4 : 1.5}" />
+      <text x="${x + w / 2}" y="${y + 13}" text-anchor="middle" fill="${c.txt}" font-size="9.5" font-weight="700" font-family="ui-monospace,Menlo,monospace">${tag}</text>
+      <text x="${x + w / 2}" y="${y + 24}" text-anchor="middle" fill="#94a3b8" font-size="7.4" font-family="ui-monospace,Menlo,monospace">${sub || e.status || ""}</text>
+      <text x="${x + w / 2}" y="${y + h - 5}" text-anchor="middle" fill="${e.alarm ? "#fca5a5" : "#7dd3fc"}" font-size="7.2" font-family="ui-monospace,Menlo,monospace">${primTxt}</text>
+    </g>`;
+  };
+
+  const svg = `<svg viewBox="0 0 680 238" xmlns="http://www.w3.org/2000/svg">
+    <g fill="none" stroke-width="2" stroke-linecap="round">
+      <path d="M 88 144 L 106 144 M 88 194 L 98 194 L 98 144" stroke="#38bdf8" />
+      <path d="M 176 144 L 192 144 M 272 144 L 288 144 M 368 144 L 384 144" stroke="#f59e0b" />
+      <path d="M 466 144 L 482 144 M 566 144 L 582 144" stroke="#f97316" />
+      <path d="M 524 190 L 524 170" stroke="#fbbf24" stroke-dasharray="3 2" />
+      <path d="M 626 112 L 626 92 L 368 92 L 368 62" stroke="#22d3ee" />
+      <path d="M 412 40 L 434 40 M 516 40 L 538 40" stroke="#22d3ee" />
+      <path d="M 604 18 L 604 6 L 475 6 L 475 18" stroke="${k101Surge ? "#ef4444" : "#10b981"}" stroke-width="${k101Surge ? 2.5 : 1.7}" stroke-dasharray="4 2" />
+      <path d="M 626 92 L 244 92 L 244 62" stroke="${psvLifted ? "#ef4444" : "#64748b"}" stroke-width="${psvLifted ? 2.8 : 1.5}" stroke-dasharray="${psvLifted ? "5 2" : "2 3"}" />
+      <path d="M 192 40 L 118 40" stroke="${psvLifted ? "#ef4444" : "#475569"}" stroke-width="${psvLifted ? 2.8 : 1.5}" />
+    </g>
+    <text x="10" y="43" fill="${psvLifted ? "#fca5a5" : "#64748b"}" font-size="9" font-weight="700" font-family="ui-monospace,Menlo,monospace">${psvLifted ? "🔥 FL-MAIN RELIEVING!" : "→ FL-MAIN Flare"}</text>
+    <text x="10" y="114" fill="#64748b" font-size="8" font-family="ui-monospace,Menlo,monospace">North Crude Feed</text>
+
+    ${boxNode("P-101A", 8, 122, 80, 44, "Pump A")}
+    ${boxNode("P-101B", 8, 174, 80, 42, "Pump B")}
+    ${boxNode("XV-101", 106, 122, 70, 44, "SIS ESDV")}
+    ${boxNode("FV-101", 192, 122, 80, 44, "ISA-75 Cv")}
+    ${boxNode("E-101", 288, 122, 80, 44, "Cold HX")}
+    ${boxNode("E-102", 384, 122, 82, 44, "Hot HX")}
+    ${boxNode("H-101", 482, 120, 84, 48, "FMU Heater")}
+    ${boxNode("FV-105", 480, 186, 88, 42, "Fuel Gas")}
+    ${boxNode("C-101", 582, 112, 90, 66, "Crude Tower")}
+
+    ${boxNode("PSV-101", 192, 18, 104, 44, "Relief 3.4b")}
+    ${boxNode("E-104", 324, 18, 88, 44, "Condenser")}
+    ${boxNode("PV-102", 434, 18, 82, 44, "Ovhd Press")}
+    ${boxNode("K-101", 538, 18, 134, 44, "Wet Gas Comp")}
+    ${boxNode("FV-301", 428, 68, 94, 40, "Anti-Surge")}
+  </svg>`;
+
+  const wrap = document.getElementById("skid-pid-wrap");
+  if (wrap) {
+    wrap.innerHTML = svg;
+    wrap.querySelectorAll(".pid-node").forEach((g) => {
+      g.addEventListener("click", () => {
+        state.selectedSkidTag = g.dataset.skidTag;
+        renderSkidModal(state.live?.vps5_skid);
+      });
+    });
+  }
+
+  const eq = byTag[state.selectedSkidTag];
+  if (eq) {
+    document.getElementById("skid-sel-title").textContent = `${eq.tag} — ${eq.name} (${eq.dexpi_class})`;
+    const stPill = document.getElementById("skid-sel-status");
+    stPill.textContent = eq.status;
+    stPill.className = `sev-pill ${eq.alarm ? "sev-critical" : "sev-ok"}`;
+    const mRows = Object.entries(eq.metrics || {})
+      .filter(([, v]) => typeof v !== "object")
+      .map(([k, v]) => `<div>${k}: <strong>${v}</strong></div>`)
+      .join("");
+    document.getElementById("skid-sel-body").innerHTML =
+      (eq.alarm_reason ? `<div class="sd-alarm">🚨 ${eq.alarm_reason}</div>` : "") +
+      `<div class="sd-grid">${mRows}</div>`;
+  }
+
+  const ctrl = skid.controls || {};
+  document.getElementById("sk-lbl-fv101").textContent = `${Math.round(ctrl.fv101_pos_pct ?? 74)}%`;
+  document.getElementById("sk-lbl-e102").textContent = Number(ctrl.e102_fouling_rf ?? 0.00035).toFixed(5);
+  document.getElementById("sk-lbl-pv102").textContent = `${Math.round(ctrl.pv102_pos_pct ?? 62)}%`;
+  document.getElementById("sk-lbl-fv301").textContent = ctrl.fv301_auto ? `AUTO (${Math.round(ctrl.fv301_pos_pct ?? 28)}%)` : `MAN ${Math.round(ctrl.fv301_pos_pct ?? 0)}%`;
+  document.getElementById("sk-lbl-k101").textContent = `${Math.round(ctrl.k101_discharge_throttle_pct ?? 100)}%`;
+  const xvBtn = document.getElementById("btn-sk-xv101");
+  if (xvBtn) xvBtn.textContent = ctrl.xv101_open ? "XV-101: OPEN" : "XV-101: TRIPPED";
+  const autoBtn = document.getElementById("btn-sk-fv301-auto");
+  if (autoBtn) autoBtn.textContent = ctrl.fv301_auto ? "FV-301: AUTO" : "FV-301: MANUAL";
+}
+
 function renderInspector() {
   const card = document.getElementById("inspector-card");
   const title = document.getElementById("inspector-title");
@@ -628,12 +744,17 @@ function renderInspector() {
     if (!u || !st) return;
     card.style.display = "block";
     title.textContent = `Unit: ${u.id} — ${u.name}`;
+    const skidBtn = u.id === "VPS-5"
+      ? `<div style="grid-column:1/-1;margin-top:4px;"><button id="btn-insp-open-skid" class="btn-accent btn-xs">⚙ Open VPS-5 Equipment Skid P&ID (14 Assets)</button></div>`
+      : "";
     body.innerHTML = `
       <div>Status: <strong>${st.status}</strong> (${u.category})</div>
       <div>Flow: <strong>${fmt(st.flow_bpcd)} BPCD</strong> (Rated ${fmt(u.rated_bpcd)})</div>
       <div>Temp: <strong>${st.temp_f}°F</strong> (${st.temp_k} K) · Press: <strong>${st.press_bar} bar</strong></div>
       <div>Thermal Mass: <strong>${u.thermal_mass_mj_k} MJ/K</strong> · Power: <strong>${u.electrical_mw} MW</strong></div>
+      ${skidBtn}
     `;
+    document.getElementById("btn-insp-open-skid")?.addEventListener("click", () => openSkidModal());
   } else if (state.selectedTank !== null) {
     const idx = state.selectedTank;
     const t = state.profile.geospatial?.tanks?.[idx];
@@ -717,6 +838,7 @@ function renderTelemetry(st) {
   renderTrendChart(st.history);
   syncCameraBeacons(st.sensor_feeds);
   renderCyberLab(st.cyber_lab);
+  renderSkidModal(st.vps5_skid);
   updatePlume3D(pl);
   renderInspector();
 }
@@ -1113,6 +1235,7 @@ function wireUI() {
       }
       for (const act of res.actions || []) {
         if (act.type === "open_camera") openCameraModal(act.feed_id);
+        if (act.type === "open_skid") openSkidModal(act.tag || null);
         if (act.type === "focus_unit") { state.selectedUnit = act.unit_id; state.selectedTank = null; renderInspector(); }
         if (act.type === "focus_tank") { state.selectedTank = act.tank_index; state.selectedUnit = null; renderInspector(); }
       }
@@ -1143,7 +1266,8 @@ function wireUI() {
       const st = await postJson("/api/cyber/scenario", { scenario_id: scenarioId, reset_first: true });
       renderTelemetry(st);
       const cue = st.cyber_lab?.active_drill?.cue_feed;
-      if (cue) openCameraModal(cue);
+      const skidOpen = document.getElementById("skid-modal")?.style.display !== "none";
+      if (cue && !skidOpen) openCameraModal(cue);
     } catch (err) {
       if (note) note.textContent = `Drill error: ${err}`;
     }
@@ -1178,6 +1302,48 @@ function wireUI() {
   document.getElementById("btn-ids-cam")?.addEventListener("click", () => {
     const cue = document.getElementById("ids-banner")?.dataset.cueFeed || "CAM-FLARE-IR";
     openCameraModal(cue);
+  });
+
+  // Tier-2 VPS-5 Equipment Skid P&ID modal controls
+  document.getElementById("btn-toggle-skid")?.addEventListener("click", () => {
+    const el = document.getElementById("skid-modal");
+    if (!el) return;
+    if (el.style.display === "none") openSkidModal();
+    else el.style.display = "none";
+  });
+  document.getElementById("btn-close-skid")?.addEventListener("click", () => {
+    document.getElementById("skid-modal").style.display = "none";
+  });
+  const sendSkidPatch = async (patch) => {
+    const st = await postJson("/api/skid/vps5/controls", patch, "skid");
+    renderTelemetry(st);
+  };
+  const bindSkidSlider = (id, key) => {
+    document.getElementById(id)?.addEventListener("change", (e) => {
+      sendSkidPatch({ [key]: Number(e.target.value) }).catch(() => {});
+    });
+  };
+  bindSkidSlider("sk-sl-fv101", "fv101_pos_pct");
+  bindSkidSlider("sk-sl-e102", "e102_fouling_rf");
+  bindSkidSlider("sk-sl-pv102", "pv102_pos_pct");
+  bindSkidSlider("sk-sl-fv301", "fv301_pos_pct");
+  bindSkidSlider("sk-sl-k101", "k101_discharge_throttle_pct");
+  document.getElementById("btn-sk-xv101")?.addEventListener("click", () => {
+    const cur = Boolean(state.live?.vps5_skid?.controls?.xv101_open ?? true);
+    sendSkidPatch({ xv101_open: !cur }).catch(() => {});
+  });
+  document.getElementById("btn-sk-fv301-auto")?.addEventListener("click", () => {
+    const cur = Boolean(state.live?.vps5_skid?.controls?.fv301_auto ?? true);
+    sendSkidPatch({ fv301_auto: !cur }).catch(() => {});
+  });
+  document.getElementById("btn-skid-reset")?.addEventListener("click", () => {
+    sendSkidPatch({ reset: true }).catch(() => {});
+  });
+  document.getElementById("btn-skid-surge")?.addEventListener("click", () => {
+    triggerCyberDrill("k101_surge_attack");
+  });
+  document.getElementById("btn-skid-psv")?.addEventListener("click", () => {
+    triggerCyberDrill("psv_overpressure");
   });
 
   document.getElementById("btn-toggle-plume").addEventListener("click", (e) => {

@@ -32,9 +32,10 @@
     </div>
 
     <div class="top-actions">
-      <button id="btn-toggle-cams" class="btn-accent active nowrap" title="Toggle 3D camera & sensor beacons">📷 Cams</button>
-      <button id="btn-alarm-cue" class="btn-subtle nowrap" title="Jump to highest-priority alarm camera">🚨 Cue</button>
-      <button id="btn-toggle-chat" class="btn-accent nowrap" title="Open Plant Operations Copilot Chat">💬 Chat</button>
+      <button id="btn-toggle-skid" class="btn-accent nowrap" title="Open Tier-2 VPS-5 Equipment Skid P&ID (14 assets)">⚙ Skid</button>
+      <button id="btn-toggle-cams" class="btn-accent active nowrap" title="Toggle 3D camera & sensor beacons">📷</button>
+      <button id="btn-alarm-cue" class="btn-subtle nowrap" title="Jump to highest-priority alarm camera">🚨</button>
+      <button id="btn-toggle-chat" class="btn-accent nowrap" title="Open Agentic Plant Operations Copilot Chat">💬 Chat</button>
       <span class="tb-sep"></span>
       <button id="btn-toggle-plume" class="btn-subtle active nowrap" title="Toggle 3D Warp flare plume">☁</button>
       <button id="btn-toggle-sat" class="btn-subtle active nowrap" title="Toggle satellite basemap">🛰</button>
@@ -181,6 +182,8 @@
         <button data-scenario="tank_fdi_spoof" title="Freeze Modbus HR40009 / OPC-UA tank level while real tanks fill (MITRE T0856)">🎭 Tank FDI Spoof</button>
         <button data-scenario="heater_coking_ramp" title="Inject radiant-tube fouling into native C VPS-5 FMU >825°F (MITRE T0836)">🔥 Heater Coking</button>
         <button data-scenario="hurricane_flare_plume" title="Shift squall wind + spike relief flare across H2S fence sniffer (MITRE T0831)">🌀 Squall + Flare</button>
+        <button data-scenario="k101_surge_attack" title="Pin FV-301 anti-surge valve closed & throttle K-101 discharge into violent surge (MITRE T0831)">💥 K-101 Surge</button>
+        <button data-scenario="psv_overpressure" title="Close PV-102 & overfire FV-105 to lift PSV-101 straight into FL-MAIN (MITRE T0836)">🚨 PSV-101 Lift</button>
       </div>
       <div class="drill-actions">
         <button id="btn-cyber-triage" class="btn-accent nowrap">🤖 Triage with Copilot</button>
@@ -207,6 +210,63 @@
       </div>
     </section>
   </aside>
+
+  <!-- Tier-2 Interactive VPS-5 Equipment Skid P&ID Drill-Down Modal -->
+  <div id="skid-modal" class="skid-modal" style="display:none;">
+    <div class="cam-head">
+      <div class="cam-title-wrap">
+        <div class="cam-title-row">
+          <span class="badge-ind nowrap">TIER-2 P&ID</span>
+          <strong class="ellipsis">VPS-5 Mega-CDU Equipment Skid (14 Assets)</strong>
+        </div>
+        <div class="cam-sub ellipsis" id="skid-lib-sub">fluids ISA-75.01 · ht NTU/LMTD · C FMI 2.0 FMU · OpenUSD /VPS_5/Equipment/*</div>
+      </div>
+      <div style="display:flex;gap:4px;flex-shrink:0;">
+        <button id="btn-skid-surge" class="btn-subtle btn-xs nowrap" title="Trigger K-101 Compressor Surge Attack">💥 Surge</button>
+        <button id="btn-skid-psv" class="btn-subtle btn-xs nowrap" title="Trigger PSV-101 Overpressure Relief Lift">🚨 PSV Lift</button>
+        <button id="btn-skid-reset" class="btn-subtle btn-xs nowrap" title="Reset all VPS-5 skid valves & fouling">↺ Reset</button>
+        <button id="btn-close-skid" class="btn-subtle btn-xs">✕</button>
+      </div>
+    </div>
+
+    <div id="skid-pid-wrap" class="skid-pid-wrap"></div>
+
+    <div class="skid-lower">
+      <div class="skid-detail">
+        <div class="skid-detail-head">
+          <strong id="skid-sel-title">K-101 — Wet Gas Centrifugal Compressor</strong>
+          <span id="skid-sel-status" class="sev-pill sev-ok">RUN</span>
+        </div>
+        <div id="skid-sel-body" class="skid-detail-body"></div>
+      </div>
+      <div class="skid-controls">
+        <label class="sk-ctrl">
+          <span>FV-101 Charge Valve</span><strong id="sk-lbl-fv101">74%</strong>
+          <input id="sk-sl-fv101" type="range" min="0" max="100" step="2" value="74" />
+        </label>
+        <label class="sk-ctrl">
+          <span>E-102 HX Fouling Rf</span><strong id="sk-lbl-e102">0.00035</strong>
+          <input id="sk-sl-e102" type="range" min="0.0001" max="0.0030" step="0.0001" value="0.00035" />
+        </label>
+        <label class="sk-ctrl">
+          <span>PV-102 Ovhd Press Valve</span><strong id="sk-lbl-pv102">62%</strong>
+          <input id="sk-sl-pv102" type="range" min="5" max="100" step="1" value="62" />
+        </label>
+        <label class="sk-ctrl">
+          <span>FV-301 Anti-Surge</span><strong id="sk-lbl-fv301">AUTO</strong>
+          <input id="sk-sl-fv301" type="range" min="0" max="100" step="2" value="28" />
+        </label>
+        <label class="sk-ctrl">
+          <span>K-101 Disch Throttle</span><strong id="sk-lbl-k101">100%</strong>
+          <input id="sk-sl-k101" type="range" min="20" max="100" step="2" value="100" />
+        </label>
+        <div class="sk-btn-row">
+          <button id="btn-sk-xv101" class="btn-subtle btn-xs">XV-101: OPEN</button>
+          <button id="btn-sk-fv301-auto" class="btn-accent btn-xs">FV-301: AUTO</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Live Camera / FLIR / Sensor Pop-Over Modal -->
   <div id="camera-modal" class="cam-modal" style="display:none;">

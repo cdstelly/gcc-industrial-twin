@@ -75,6 +75,32 @@ CYBER_SCENARIOS: List[Dict[str, Any]] = [
             "and `open_camera_view` for CAM-FLARE-IR, then deliver a safety & operations response briefing in Markdown."
         ),
     },
+    {
+        "id": "k101_surge_attack",
+        "name": "Compressor Surge Attack (FV-301 Closed)",
+        "short_label": "💥 K-101 Surge",
+        "mitre_ics": "T0831 / T0836",
+        "severity": "CRITICAL",
+        "cue_feed": "CAM-VPS5-HEATER",
+        "summary": "Overrides anti-surge recycle valve FV-301 to MANUAL 0% CLOSED while throttling K-101 wet gas compressor discharge to 32%, plunging K-101 past its surge line (negative surge margin, >14 mm/s vibration).",
+        "triage_prompt": (
+            "CRITICAL compressor surge alert on VPS-5 K-101! Call `get_cyber_ids_status` and `inspect_vps5_skid`, "
+            "summarize K-101 surge margin, vibration, and FV-301 anti-surge valve state in a Markdown table, and give immediate recovery steps."
+        ),
+    },
+    {
+        "id": "psv_overpressure",
+        "name": "PSV-101 Overpressure Relief Cascade",
+        "short_label": "🚨 PSV-101 Lift",
+        "mitre_ics": "T0836 / T0831",
+        "severity": "CRITICAL",
+        "cue_feed": "CAM-FLARE-IR",
+        "summary": "Pins tower overhead pressure valve PV-102 closed (8%) while manually overfiring fuel-gas valve FV-105 (92%), driving C-101 past 3.40 bar so PSV-101 lifts directly into FL-MAIN & the Warp 3D plume.",
+        "triage_prompt": (
+            "CRITICAL PSV-101 safety relief valve lift on VPS-5! Call `get_cyber_ids_status` and `inspect_vps5_skid`, "
+            "explain how PV-102 & FV-105 drove C-101 past 3.40 bar into FL-MAIN, and give immediate stabilization steps in Markdown."
+        ),
+    },
 ]
 
 
