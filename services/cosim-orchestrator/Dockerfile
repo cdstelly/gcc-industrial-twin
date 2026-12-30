@@ -1,0 +1,20 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY services/cosim-orchestrator/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+RUN pip install --no-cache-dir --only-binary=:all: CoolProp || true
+
+COPY shared /app/shared
+COPY services/cosim-orchestrator /app/
+
+RUN mkdir -p /app/data_cache /app/fmus \
+    && python /app/fmu_src/build_fmu.py /app/fmus/VPS5HeaterCDU.fmu
+
+EXPOSE 8090
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8090"]

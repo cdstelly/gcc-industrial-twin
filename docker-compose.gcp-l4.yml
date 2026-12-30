@@ -1,0 +1,27 @@
+# GCP NVIDIA L4 (24 GB VRAM) CUDA Override
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.gcp-l4.yml --profile gpu up -d --build
+services:
+  warp-spatial:
+    environment:
+      WARP_DEVICE_PREF: "cuda:0"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  cosim-orchestrator:
+    environment:
+      PHYSICSNEMO_URL: http://physicsnemo-surrogate:8092
+
+  physicsnemo-surrogate:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

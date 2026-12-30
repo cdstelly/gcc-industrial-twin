@@ -1,0 +1,99 @@
+services:
+  warp-spatial:
+    build:
+      context: ./services/warp-spatial
+    container_name: gcc-ind-warp-spatial
+    environment:
+      WARP_DEVICE_PREF: ${WARP_DEVICE_PREF:-auto}
+      PORT: "8091"
+    ports:
+      - "127.0.0.1:8091:8091"
+    networks:
+      - sim_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  cosim-orchestrator:
+    build:
+      context: .
+      dockerfile: ./services/cosim-orchestrator/Dockerfile
+    container_name: gcc-ind-cosim
+    environment:
+      WARP_SPATIAL_URL: http://warp-spatial:8091
+      PHYSICSNEMO_URL: ${PHYSICSNEMO_URL:-}
+      CACHE_DIR: /app/data_cache
+      FMU_DIR: /app/fmus
+      PORT: "8090"
+    volumes:
+      - ind_cache:/app/data_cache
+    ports:
+      - "127.0.0.1:8090:8090"
+    depends_on:
+      warp-spatial:
+        condition: service_healthy
+    networks:
+      - sim_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/api/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  ot-gateway:
+    build:
+      context: ./services/ot-gateway
+    container_name: gcc-ind-ot-gateway
+    environment:
+      COSIM_URL: http://cosim-orchestrator:8090
+      OPCUA_PORT: "4840"
+      MODBUS_PORT: "5025"
+      HTTP_PORT: "8095"
+    ports:
+      - "127.0.0.1:4840:4840"
+      - "127.0.0.1:5025:5025"
+      - "127.0.0.1:8095:8095"
+    depends_on:
+      cosim-orchestrator:
+        condition: service_healthy
+    networks:
+      - sim_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  web-ui:
+    build:
+      context: ./services/web-ui
+    container_name: gcc-ind-web-ui
+    ports:
+      - "127.0.0.1:3090:80"
+    depends_on:
+      cosim-orchestrator:
+        condition: service_healthy
+    networks:
+      - sim_net
+
+  physicsnemo-surrogate:
+    profiles: ["gpu"]
+    build:
+      context: ./services/physicsnemo-surrogate
+    container_name: gcc-ind-physicsnemo
+    environment:
+      PORT: "8092"
+      APOLLO_MODEL_ID: ${APOLLO_MODEL_ID:-nvidia/physicsnemo-cfd-surrogate}
+    ports:
+      - "127.0.0.1:8092:8092"
+    networks:
+      - sim_net
+
+volumes:
+  ind_cache:
+
+networks:
+  sim_net:
+    driver: bridge

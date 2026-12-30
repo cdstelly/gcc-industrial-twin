@@ -1,0 +1,501 @@
+import * as THREE from "/vendor/three.module.min.js";
+import { OrbitControls } from "/vendor/OrbitControls.js";
+
+const state = {
+  profile: null,
+  live: null,
+  showPlume: true,
+  showSat: true,
+  selectedTank: null,
+  selectedUnit: null,
+};
+
+let scene, camera, renderer, controls, raycaster, mouse;
+let satMesh = null;
+let instTanks = null;
+let instTankLiquid = null;
+let instPlume = null;
+let windArrow = null;
+let unitMeshes = {};
+let clickableUnits = [];
+
+const fmt = (n) => Number(n ?? 0).toLocaleString("en-US");
+
+function init3D() {
+  const container = document.getElementById("canvas-3d");
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x050912);
+  scene.fog = new THREE.FogExp2(0x050912, 0.0018);
+
+  camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.5, 900);
+  camera.position.set(70, 72, 92);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  container.appendChild(renderer.domElement);
+
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.maxPolarAngle = Math.PI / 2 - 0.03;
+  controls.target.set(-6, 2, -6);
+
+  scene.add(new THREE.AmbientLight(0x9bc0e8, 0.8));
+  const dir = new THREE.DirectionalLight(0xe4f1ff, 1.35);
+  dir.position.set(60, 95, 45);
+  scene.add(dir);
+
+  const grid = new THREE.GridHelper(220, 88, 0x1e3a5f, 0x0f1d32);
+  grid.position.y = 0.02;
+  scene.add(grid);
+
+  raycaster = new THREE.Raycaster();
+  mouse = new THREE.Vector2();
+
+  renderer.domElement.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    const rect = renderer.domElement.getBoundingClientRect();
+    mouse.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    mouse.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(mouse, camera);
+
+    const uHits = raycaster.intersectObjects(clickableUnits, false);
+    if (uHits.length && uHits[0].object.userData.unitId) {
+      state.selectedUnit = uHits[0].object.userData.unitId;
+      state.selectedTank = null;
+      renderInspector();
+      return;
+    }
+    if (instTanks) {
+      const tHits = raycaster.intersectObject(instTanks, false);
+      if (tHits.length && typeof tHits[0].instanceId === "number") {
+        state.selectedTank = tHits[0].instanceId;
+        state.selectedUnit = null;
+        renderInspector();
+      }
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+
+  const loop = () => {
+    requestAnimationFrame(loop);
+    controls.update();
+    renderer.render(scene, camera);
+  };
+  loop();
+}
+
+function buildSceneFromProfile(profile) {
+  const bb = profile.satellite_bbox;
+  const mpu = bb.meters_per_unit || 25.0;
+
+  // Satellite aerial plane
+  const texLoader = new THREE.TextureLoader();
+  texLoader.load("/api/plant/satellite-image", (tex) => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    satMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(bb.plane_size_units, bb.plane_size_units),
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.72 })
+    );
+    satMesh.rotation.x = -Math.PI / 2;
+    satMesh.position.y = 0.05;
+    scene.add(satMesh);
+  });
+
+  // OSM perimeter fence
+  const fencePts = (profile.geospatial?.fence_scene || []).map(([x, z]) => new THREE.Vector3(x, 0.25, z));
+  if (fencePts.length > 2) {
+    const fGeo = new THREE.BufferGeometry().setFromPoints(fencePts);
+    scene.add(new THREE.Line(fGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8, opacity: 0.75, transparent: true })));
+  }
+
+  // 77 OSM named pipelines
+  for (const p of profile.geospatial?.pipelines || []) {
+    const pts = (p.points_scene || []).map(([x, z]) => new THREE.Vector3(x, 0.35, z));
+    if (pts.length < 2) continue;
+    const geo = new THREE.BufferGeometry().setFromPoints(pts);
+    scene.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: p.color || "#06b6d4", opacity: 0.7, transparent: true })));
+  }
+
+  // 182 OSM storage tanks: translucent steel shells + live rising/falling inner liquid columns
+  const tanks = profile.geospatial?.tanks || [];
+  if (tanks.length) {
+    const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 18);
+    const shellMat = new THREE.MeshStandardMaterial({ roughness: 0.4, metalness: 0.5, transparent: true, opacity: 0.34, depthWrite: false });
+    const liqMat = new THREE.MeshStandardMaterial({ roughness: 0.3, metalness: 0.15 });
+    instTanks = new THREE.InstancedMesh(cylGeo, shellMat, tanks.length);
+    instTankLiquid = new THREE.InstancedMesh(cylGeo, liqMat, tanks.length);
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+    tanks.forEach((t, idx) => {
+      const r = Math.max(0.28, (t.diam_m * 0.5) / mpu);
+      const h = Math.max(0.45, t.height_m / (mpu * 0.65));
+      dummy.position.set(t.scene_x, h * 0.5 + 0.08, t.scene_z);
+      dummy.scale.set(r, h, r);
+      dummy.updateMatrix();
+      instTanks.setMatrixAt(idx, dummy.matrix);
+      col.set("#cbd5e1");
+      instTanks.setColorAt(idx, col);
+
+      const lh = h * 0.58;
+      dummy.position.set(t.scene_x, lh * 0.5 + 0.08, t.scene_z);
+      dummy.scale.set(r * 0.88, lh, r * 0.88);
+      dummy.updateMatrix();
+      instTankLiquid.setMatrixAt(idx, dummy.matrix);
+      col.set(t.color || "#38bdf8");
+      instTankLiquid.setColorAt(idx, col);
+    });
+    instTanks.instanceMatrix.needsUpdate = true;
+    instTanks.instanceColor.needsUpdate = true;
+    instTankLiquid.instanceMatrix.needsUpdate = true;
+    instTankLiquid.instanceColor.needsUpdate = true;
+    scene.add(instTankLiquid);
+    scene.add(instTanks);
+  }
+
+  // 3D Wind Direction Arrow above FL-MAIN
+  const flUnit = (profile.units || []).find((u) => u.id === "FL-MAIN");
+  const flPos = flUnit ? new THREE.Vector3(flUnit.scene_xy[0], 12, flUnit.scene_xy[1]) : new THREE.Vector3(-27, 12, 1);
+  windArrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), flPos, 11, 0x38bdf8, 2.8, 1.8);
+  scene.add(windArrow);
+
+  // 22 Process Units
+  for (const u of profile.units || []) {
+    const [sx, sz] = u.scene_xy;
+    const r = Math.max(0.8, (u.real_diam_m * 0.5) / (mpu * 1.4));
+    const h = Math.max(1.2, u.real_height_m / (mpu * 0.45));
+    const mat = new THREE.MeshStandardMaterial({ color: u.color || "#22d3ee", roughness: 0.4, metalness: 0.45 });
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r, h, 20), mat);
+    mesh.position.set(sx, h * 0.5 + 0.1, sz);
+    mesh.userData = { unitId: u.id };
+    scene.add(mesh);
+    unitMeshes[u.id] = mesh;
+    clickableUnits.push(mesh);
+  }
+
+  // 3D NVIDIA Warp Volumetric Plume (InstancedMesh pool up to 400 voxels)
+  const voxGeo = new THREE.SphereGeometry(1.0, 10, 10);
+  const voxMat = new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.32, depthWrite: false });
+  instPlume = new THREE.InstancedMesh(voxGeo, voxMat, 400);
+  instPlume.count = 0;
+  scene.add(instPlume);
+}
+
+function updateTankLiquids3D(tanksState) {
+  if (!instTankLiquid || !state.profile || !tanksState?.levels_pct?.length) return;
+  const tanks = state.profile.geospatial?.tanks || [];
+  const mpu = state.profile.satellite_bbox?.meters_per_unit || 25.0;
+  const dummy = new THREE.Object3D();
+  const col = new THREE.Color();
+  const lvls = tanksState.levels_pct;
+  for (let i = 0; i < tanks.length && i < lvls.length; i++) {
+    const t = tanks[i];
+    const pct = Math.max(5, Math.min(98, lvls[i])) / 100.0;
+    const r = Math.max(0.28, (t.diam_m * 0.5) / mpu) * 0.88;
+    const fullH = Math.max(0.45, t.height_m / (mpu * 0.65));
+    const lh = Math.max(0.08, fullH * pct);
+    dummy.position.set(t.scene_x, lh * 0.5 + 0.08, t.scene_z);
+    dummy.scale.set(r, lh, r);
+    dummy.updateMatrix();
+    instTankLiquid.setMatrixAt(i, dummy.matrix);
+    col.set(lvls[i] >= 90 ? "#ef4444" : lvls[i] <= 15 ? "#f59e0b" : (t.color || "#38bdf8"));
+    instTankLiquid.setColorAt(i, col);
+  }
+  instTankLiquid.instanceMatrix.needsUpdate = true;
+  if (instTankLiquid.instanceColor) instTankLiquid.instanceColor.needsUpdate = true;
+}
+
+function updateWindArrow(weather) {
+  if (!windArrow || !weather) return;
+  const dirDeg = Number(weather.active_wind_dir_deg ?? weather.wind_dir_deg ?? 155);
+  const mph = Number(weather.active_wind_mph ?? weather.wind_mph ?? 10);
+  const rad = ((dirDeg + 180) % 360) * (Math.PI / 180);
+  const dir = new THREE.Vector3(Math.sin(rad), 0, -Math.cos(rad)).normalize();
+  windArrow.setDirection(dir);
+  windArrow.setLength(Math.min(20, 6 + mph * 0.35), 2.8, 1.8);
+}
+
+function renderTrendChart(history) {
+  const cv = document.getElementById("trend-canvas");
+  if (!cv || !history || history.length < 2) return;
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  // Subtle grid
+  ctx.strokeStyle = "rgba(148,163,184,0.12)";
+  ctx.lineWidth = 1;
+  [0.25, 0.5, 0.75].forEach((f) => {
+    ctx.beginPath(); ctx.moveTo(0, H * f); ctx.lineTo(W, H * f); ctx.stroke();
+  });
+
+  const drawLine = (key, color, minV, maxV) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    history.forEach((pt, idx) => {
+      const x = (idx / (history.length - 1)) * (W - 8) + 4;
+      const frac = Math.max(0, Math.min(1, (pt[key] - minV) / Math.max(1e-6, maxV - minV)));
+      const y = H - 6 - frac * (H - 14);
+      if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  };
+  drawLine("crude_pct", "#38bdf8", 0, 100);
+  drawLine("export_pct", "#10b981", 0, 100);
+  drawLine("vps5_skin_f", "#f97316", 200, 900);
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "9px ui-monospace, Menlo, monospace";
+  ctx.fillText("Crude% (cyan)  Export% (green)  VPS5 Skin°F (orange)", 6, 11);
+}
+
+function updatePlume3D(plume) {
+  if (!instPlume) return;
+  if (!state.showPlume || !plume || !plume.voxels?.length) {
+    instPlume.count = 0;
+    return;
+  }
+  const dummy = new THREE.Object3D();
+  const col = new THREE.Color();
+  const maxPpm = Math.max(1.0, plume.max_conc_ppm || 1.0);
+  const voxels = plume.voxels.slice(0, 400);
+  voxels.forEach((v, idx) => {
+    const frac = Math.min(1.0, v.ppm / maxPpm);
+    const s = 1.1 + frac * 2.4;
+    dummy.position.set(v.sx, Math.max(1.2, v.sy), v.sz);
+    dummy.scale.set(s, s * 0.65, s);
+    dummy.updateMatrix();
+    instPlume.setMatrixAt(idx, dummy.matrix);
+    col.setHSL(0.08 - frac * 0.08, 0.95, 0.55);
+    instPlume.setColorAt(idx, col);
+  });
+  instPlume.count = voxels.length;
+  instPlume.instanceMatrix.needsUpdate = true;
+  if (instPlume.instanceColor) instPlume.instanceColor.needsUpdate = true;
+}
+
+function renderInspector() {
+  const card = document.getElementById("inspector-card");
+  const title = document.getElementById("inspector-title");
+  const body = document.getElementById("inspector-body");
+  if (!state.live || !state.profile) return;
+
+  if (state.selectedUnit) {
+    const u = state.profile.units.find((x) => x.id === state.selectedUnit);
+    const st = state.live.units?.[state.selectedUnit];
+    if (!u || !st) return;
+    card.style.display = "block";
+    title.textContent = `Unit: ${u.id} — ${u.name}`;
+    body.innerHTML = `
+      <div>Status: <strong>${st.status}</strong> (${u.category})</div>
+      <div>Flow: <strong>${fmt(st.flow_bpcd)} BPCD</strong> (Rated ${fmt(u.rated_bpcd)})</div>
+      <div>Temp: <strong>${st.temp_f}°F</strong> (${st.temp_k} K) · Press: <strong>${st.press_bar} bar</strong></div>
+      <div>Thermal Mass: <strong>${u.thermal_mass_mj_k} MJ/K</strong> · Power: <strong>${u.electrical_mw} MW</strong></div>
+    `;
+  } else if (state.selectedTank !== null) {
+    const idx = state.selectedTank;
+    const t = state.profile.geospatial?.tanks?.[idx];
+    const tk = state.live.tanks;
+    if (!t || !tk) return;
+    card.style.display = "block";
+    title.textContent = `Tank #${idx} · OSM ${t.osm_id}`;
+    body.innerHTML = `
+      <div>Zone: <strong>${t.zone}</strong></div>
+      <div>Dimensions: <strong>${t.diam_m} m Ø × ${t.height_m} m H</strong> (${fmt(t.cap_bbl)} BBL)</div>
+      <div>Live Fill: <strong>${tk.levels_pct[idx]}%</strong> (${fmt(tk.vol_bbl[idx])} BBL)</div>
+      <div>Hydrostatic Head: <strong>${tk.hydro_psi[idx]} PSI</strong> · Net: <strong>${tk.net_bpcd[idx]} BPCD</strong></div>
+    `;
+  }
+}
+
+function renderTelemetry(st) {
+  state.live = st;
+  const clk = st.clock || {};
+  document.getElementById("sim-clock-readout").textContent = `${clk.sim_hours.toFixed(2)} h (${clk.sim_days.toFixed(2)} d) · ${clk.paused ? "PAUSED" : clk.sim_speed + "x"}`;
+
+  // Active speed button highlight
+  document.querySelectorAll("#speed-buttons button").forEach((btn) => {
+    const sp = Number(btn.dataset.speed);
+    const active = clk.paused ? sp === 0 : Math.abs(clk.sim_speed - sp) < 0.1;
+    btn.classList.toggle("active", active);
+  });
+
+  // Outage button highlights + unit colors
+  const offSet = new Set(st.offline_units || []);
+  document.querySelectorAll("#outage-buttons button").forEach((btn) => {
+    btn.classList.toggle("offline", offSet.has(btn.dataset.unit));
+  });
+  for (const [uid, mesh] of Object.entries(unitMeshes)) {
+    const u = state.profile?.units?.find((x) => x.id === uid);
+    mesh.material.color.set(offSet.has(uid) ? "#334155" : (u?.color || "#22d3ee"));
+  }
+
+  // EOS Summary
+  const eos = st.thermo || {};
+  document.getElementById("eos-summary").innerHTML = `
+    <div class="mini-item"><div class="k">Density (API/EOS)</div><div class="v">${eos.rho_api_kg_m3} kg/m³</div></div>
+    <div class="mini-item"><div class="k">Viscosity / Cp</div><div class="v">${eos.cp_j_kg_k} J/kg·K</div></div>
+    <div class="mini-item"><div class="k">CDU Flash VF</div><div class="v">${((eos.cdu_flash_vapor_frac || 0) * 100).toFixed(1)}%</div></div>
+    <div class="mini-item"><div class="k">Crude Sulfur</div><div class="v">${eos.sulfur_wt_pct}% wt</div></div>
+  `;
+
+  // Tank Zone Ullage Horizons
+  const zNames = { crude: "North Crude", heavy_resid: "Heavy Resid", intermediate: "Intermediate", day_tank: "Day-Tanks", export: "South Export" };
+  const zRows = Object.entries(st.zone_balances || {}).map(([zk, z]) => {
+    const cls = z.alarm === "HH_ULLAGE" ? "alarm-hh" : z.alarm === "LL_SUCTION" ? "alarm-ll" : "";
+    const nCls = z.net_flow_bpcd > 10 ? "pos" : z.net_flow_bpcd < -10 ? "neg" : "";
+    const horizon = z.hours_to_hh_90 != null ? `HH ${z.hours_to_hh_90}h` : z.hours_to_ll_15 != null ? `LL ${z.hours_to_ll_15}h` : "Balanced";
+    return `<tr><td>${zNames[zk] || zk}</td><td class="${cls}">${z.fill_pct}%</td><td class="${nCls}">${z.net_flow_bpcd > 0 ? "+" : ""}${fmt(z.net_flow_bpcd)}</td><td>${horizon}</td></tr>`;
+  }).join("");
+  document.getElementById("zone-tbody").innerHTML = zRows;
+
+  // pandapipes Trunks
+  const trunks = (st.pipes || []).filter((p) => p.kind === "trunk");
+  document.getElementById("pipe-tbody").innerHTML = trunks.map((p) =>
+    `<tr><td title="${p.label}">${p.id.replace("PIPE_", "")}</td><td>${p.dp_bar}</td><td>${p.mdot_kg_s}</td><td>${p.velocity_m_s}</td></tr>`
+  ).join("");
+
+  // Heater / Steam / Warp Plume cards
+  const ht = st.fmu?.vps5_fired_heater || {};
+  const stm = st.steam || {};
+  const pl = st.plume || {};
+  const ut = st.utilities || {};
+  document.getElementById("physics-cards").innerHTML = `
+    <div class="mini-item"><div class="k">VPS-5 Coil / Skin</div><div class="v">${ht.coil_out_f}°F / ${ht.tube_skin_f}°F</div></div>
+    <div class="mini-item"><div class="k">VPS-5 Fired Duty</div><div class="v">${ht.duty_mw} MW</div></div>
+    <div class="mini-item"><div class="k">600# Steam (IAPWS)</div><div class="v">${stm.enthalpy_kj_kg} kJ/kg</div></div>
+    <div class="mini-item"><div class="k">Mass Closure Err</div><div class="v">${ut.mass_closure_err_pct}%</div></div>
+    <div class="mini-item"><div class="k">Warp Plume (${pl.device || "cpu"})</div><div class="v">${pl.max_conc_ppm ?? 0} ppm · ${pl.plume_extent_m ?? 0}m</div></div>
+    <div class="mini-item"><div class="k">Warp Kernel</div><div class="v">${pl.kernel_us ?? 0} µs</div></div>
+  `;
+
+  updateTankLiquids3D(st.tanks);
+  updateWindArrow(st.weather);
+  renderTrendChart(st.history);
+  updatePlume3D(pl);
+  renderInspector();
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return r.json();
+}
+
+function wireUI() {
+  document.querySelectorAll("#speed-buttons button").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sp = Number(btn.dataset.speed);
+      const st = await postJson("/api/sim/clock", sp === 0 ? { paused: true } : { paused: false, sim_speed: sp });
+      renderTelemetry(st);
+    });
+  });
+  document.getElementById("btn-step-1h").addEventListener("click", async () => {
+    const st = await postJson("/api/sim/clock", { step_dt_s: 3600 });
+    renderTelemetry(st);
+  });
+  document.getElementById("btn-reset").addEventListener("click", async () => {
+    const st = await postJson("/api/sim/clock", { reset: true });
+    renderTelemetry(st);
+  });
+
+  const bindSlider = (id, lblId, fmtFn, key) => {
+    const el = document.getElementById(id);
+    const lbl = document.getElementById(lblId);
+    el.addEventListener("input", () => { lbl.textContent = fmtFn(el.value); });
+    el.addEventListener("change", async () => {
+      const st = await postJson("/api/sim/controls", { [key]: Number(el.value) });
+      renderTelemetry(st);
+    });
+  };
+  bindSlider("sl-receipt", "lbl-receipt", (v) => `${fmt(v)} BPCD`, "crude_receipt_bpcd");
+  bindSlider("sl-charge", "lbl-charge", (v) => `${fmt(v)} BPCD`, "crude_charge_bpcd");
+  bindSlider("sl-export", "lbl-export", (v) => `${fmt(v)} BPCD`, "export_demand_bpcd");
+  bindSlider("sl-api", "lbl-api", (v) => `${Number(v).toFixed(1)} °API`, "crude_api");
+  bindSlider("sl-wind", "lbl-wind", (v) => `${Number(v).toFixed(1)} mph`, "wind_mph");
+  bindSlider("sl-wind-dir", "lbl-wind-dir", (v) => `${v}°`, "wind_dir_deg");
+
+  document.querySelectorAll("#outage-buttons button").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const st = await postJson("/api/sim/controls", { toggle_unit_outage: btn.dataset.unit });
+      renderTelemetry(st);
+    });
+  });
+  document.getElementById("btn-clear-outages").addEventListener("click", async () => {
+    const st = await postJson("/api/sim/controls", { clear_outages: true });
+    renderTelemetry(st);
+  });
+
+  document.getElementById("btn-toggle-plume").addEventListener("click", (e) => {
+    state.showPlume = !state.showPlume;
+    e.currentTarget.classList.toggle("active", state.showPlume);
+    updatePlume3D(state.live?.plume);
+  });
+  document.getElementById("btn-toggle-sat").addEventListener("click", (e) => {
+    state.showSat = !state.showSat;
+    e.currentTarget.classList.toggle("active", state.showSat);
+    if (satMesh) satMesh.visible = state.showSat;
+  });
+  document.getElementById("btn-export-usd").addEventListener("click", () => {
+    window.open("/api/plant/openusd", "_blank");
+  });
+  const renderCalibBox = (res) => {
+    const box = document.getElementById("calib-result");
+    const foulLine = res.thermal_calibrated
+      ? `<br/>Heater Fouling: <code>${res.initial_fouling_factor}</code> → <strong>${res.fitted_fouling_factor}</strong>`
+      : "";
+    box.innerHTML = `
+      Fitted in <strong>${res.elapsed_ms} ms</strong> (${res.device}):<br/>
+      Roughness: <code>${res.initial_roughness_mm}</code> → <strong>${res.fitted_roughness_mm} mm</strong><br/>
+      Valve K: <code>${res.initial_valve_k}</code> → <strong>${res.fitted_valve_k}</strong>${foulLine}<br/>
+      RMSE reduced <strong>${res.error_reduction_pct}%</strong> (${res.initial_rmse_bar} → ${res.final_rmse_bar} bar)
+    `;
+  };
+  document.getElementById("btn-calibrate").addEventListener("click", async () => {
+    document.getElementById("calib-result").textContent = "Running NVIDIA Warp wp.Tape autodiff calibration…";
+    renderCalibBox(await postJson("/api/sim/calibrate", { iterations: 100, apply_result: true }));
+  });
+  document.getElementById("input-csv").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    document.getElementById("calib-result").textContent = `Calibrating from ${file.name}…`;
+    const csv_text = await file.text();
+    const res = await postJson("/api/sim/calibrate", { csv_text, iterations: 120, apply_result: true });
+    renderCalibBox(res);
+  });
+}
+
+async function boot() {
+  init3D();
+  wireUI();
+
+  const [health, profile, live] = await Promise.all([
+    fetch("/api/health").then((r) => r.json()),
+    fetch("/api/plant/profile").then((r) => r.json()),
+    fetch("/api/sim/state").then((r) => r.json()),
+  ]);
+  state.profile = profile;
+  buildSceneFromProfile(profile);
+  renderTelemetry(live);
+
+  const wDev = health.solvers?.warp_spatial?.device || "cpu";
+  const wVer = health.solvers?.warp_spatial?.warp_version || "1.20";
+  document.getElementById("solver-badges").textContent =
+    `pandapipes · thermo PRMIX · FMPy · Warp ${wVer} (${wDev}) · OPC-UA`;
+
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
+  ws.onmessage = (ev) => {
+    try { renderTelemetry(JSON.parse(ev.data)); } catch {}
+  };
+  ws.onclose = () => {
+    setInterval(async () => {
+      try { renderTelemetry(await fetch("/api/sim/state").then((r) => r.json())); } catch {}
+    }, 1000);
+  };
+}
+
+boot();

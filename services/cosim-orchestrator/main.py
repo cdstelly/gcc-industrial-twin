@@ -1,0 +1,503 @@
+"""
+Gulf Coast Cyber — Industrial Co-Simulation Orchestrator (`cosim-orchestrator`)
+
+Coordinates:
+  - Unified SI `SimClock` (Pause / 1x / 10x / 60x / 600x / 1440x / 3600x / Step)
+  - OpenUSD SimReady canonical plant topology (`shared/usd_simready.py`)
+  - `pandapipes` Darcy-Weisbach hydraulics + 182 zone-coupled OSM tank inventories
+  - `thermo` Peng-Robinson EOS + `CoolProp` IAPWS-95 steam properties
+  - `FMPy` FMI 2.0/3.0 co-simulation runner
+  - NVIDIA Warp 1.20 spatial plume & differentiable historian calibration (`warp-spatial`)
+  - Optional Phase 2 NVIDIA PhysicsNeMo / Apollo GPU surrogate (`physicsnemo-surrogate`)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import os
+import time
+from collections import deque
+from pathlib import Path
+from typing import Any, Deque, Dict, List, Optional, Set
+
+import httpx
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse, Response
+from pydantic import BaseModel
+
+from fmu_runner import FMIUnitRunner
+from hydraulic_net import IndustrialHydraulicPlant
+from motiva_data import (
+    MOTIVA_CENTER_LAT,
+    MOTIVA_CENTER_LON,
+    MOTIVA_EDGES,
+    MOTIVA_FENCE_WAY_ID,
+    compute_satellite_bbox,
+    enriched_units,
+    fetch_port_arthur_weather,
+    fetch_satellite_tile,
+    load_motiva_geospatial,
+)
+from shared.usd_simready import build_simready_usda, summarize_simready_usda
+from sim_clock import SimClock
+from thermo_props import get_thermo_capabilities
+
+WARP_SPATIAL_URL = os.getenv("WARP_SPATIAL_URL", "http://warp-spatial:8091")
+PHYSICSNEMO_URL = os.getenv("PHYSICSNEMO_URL", "").strip()
+CACHE_DIR = Path(os.getenv("CACHE_DIR", "/app/data_cache"))
+FMU_DIR = os.getenv("FMU_DIR", "/app/fmus")
+
+app = FastAPI(title="Gulf Coast Cyber — Industrial Co-Simulation Orchestrator", version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class OrchestratorRuntime:
+    def __init__(self):
+        self.clock = SimClock(sim_speed=60.0)
+        self.units = enriched_units()
+        self.geo: Dict[str, Any] = {}
+        self.weather: Dict[str, Any] = {}
+        self.plant: Optional[IndustrialHydraulicPlant] = None
+        self.fmu = FMIUnitRunner(fmu_dir=FMU_DIR)
+        self.last_fmu_state: Dict[str, Any] = {}
+        self.last_plume: Dict[str, Any] = {}
+        self.last_surrogate: Dict[str, Any] = {"available": False}
+        self.flare_override_mscfh: Optional[float] = None
+        self.wind_override_mph: Optional[float] = None
+        self.wind_override_dir_deg: Optional[float] = None
+        self.ws_clients: Set[WebSocket] = set()
+        self.last_request_ts: float = time.time()
+        self.history: Deque[Dict[str, float]] = deque(maxlen=120)
+        self.lock = asyncio.Lock()
+        self._bg_task: Optional[asyncio.Task] = None
+
+    async def initialize(self):
+        self.geo = await load_motiva_geospatial(CACHE_DIR)
+        self.weather = await fetch_port_arthur_weather()
+        self.plant = IndustrialHydraulicPlant(
+            units=self.units,
+            tanks=self.geo.get("tanks", []),
+            osm_pipelines=self.geo.get("pipelines", []),
+        )
+        self.plant.ambient_temp_k = float(self.weather.get("ambient_temp_k", 295.37))
+        await self.execute_step(sim_dt_s=1.0, commit=False)
+        self._bg_task = asyncio.create_task(self._loop())
+
+    async def _step_warp_plume(self, sim_dt_s: float, flare_mscfh: float):
+        fl_unit = next((u for u in self.units if u["id"] == "FL-MAIN"), None)
+        sx, sz = fl_unit["meters_xy"] if fl_unit else (-680.0, 22.0)
+        wind_mph = self.wind_override_mph if self.wind_override_mph is not None else float(self.weather.get("wind_mph", 10.0))
+        wind_dir = self.wind_override_dir_deg if self.wind_override_dir_deg is not None else float(self.weather.get("wind_dir_deg", 155.0))
+        payload = {
+            "sim_dt_s": max(0.0, min(600.0, sim_dt_s)),
+            "source_x_m": sx,
+            "source_z_m": sz,
+            "emission_rate_mscfh": flare_mscfh,
+            "wind_mph": wind_mph,
+            "wind_dir_deg": wind_dir,
+            "ambient_temp_k": float(self.plant.ambient_temp_k) if self.plant else 295.37,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=2.5) as client:
+                r = await client.post(f"{WARP_SPATIAL_URL}/plume/step", json=payload)
+                if r.status_code == 200:
+                    self.last_plume = r.json()
+        except Exception as exc:
+            self.last_plume = {"available": False, "error": str(exc)}
+
+    async def _query_physicsnemo_if_configured(self, heater_duty_mw: float, ambient_k: float):
+        if not PHYSICSNEMO_URL:
+            self.last_surrogate = {"available": False, "mode": "local-macbook (GCP L4 profile disabled)"}
+            return
+        try:
+            async with httpx.AsyncClient(timeout=1.5) as client:
+                r = await client.post(
+                    f"{PHYSICSNEMO_URL}/infer/thermal",
+                    json={"duty_mw": heater_duty_mw, "ambient_temp_k": ambient_k},
+                )
+                if r.status_code == 200:
+                    self.last_surrogate = r.json()
+        except Exception as exc:
+            self.last_surrogate = {"available": False, "error": str(exc)}
+
+    async def execute_step(self, sim_dt_s: float, n_sub: int = 1, commit: bool = True):
+        assert self.plant is not None
+        sub_dt = sim_dt_s / max(1, n_sub)
+        for _ in range(max(1, n_sub)):
+            self.plant.step(sub_dt)
+
+        # Step FMPy / FMI-contract VPS-5 fired heater using live `pandapipes` mass flow & `thermo` Cp
+        vps5_bpcd = self.plant.unit_flow_bpcd.get("VPS-5", 0.0)
+        rho = float(self.plant.last_thermo.get("rho_api_kg_m3", 868.0))
+        cp = float(self.plant.last_thermo.get("cp_j_kg_k", 2150.0))
+        vps5_kg_s = (vps5_bpcd * 0.158987294928 / 86400.0) * rho
+        self.last_fmu_state = self.fmu.do_step(
+            current_time_s=self.clock.sim_time_s,
+            dt_s=sim_dt_s,
+            crude_mdot_kg_s=vps5_kg_s,
+            crude_cp_j_kg_k=cp,
+            inlet_temp_k=503.0,  # ~446 F preheat outlet
+            target_outlet_k=635.4,
+            fouling_factor=self.plant.hx_fouling_factor,
+            ambient_temp_k=self.plant.ambient_temp_k,
+            online="VPS-5" not in self.plant.offline_units,
+        )
+
+        flare_rate = (
+            self.flare_override_mscfh
+            if self.flare_override_mscfh is not None
+            else float(self.plant.last_utilities.get("flare_mscfh", 14.0))
+        )
+        await self._step_warp_plume(sim_dt_s, flare_rate)
+        await self._query_physicsnemo_if_configured(
+            self.last_fmu_state["vps5_fired_heater"]["duty_mw"],
+            self.plant.ambient_temp_k,
+        )
+
+        if commit and sim_dt_s > 0.0:
+            self.clock.commit_step(sim_dt_s)
+            zb = self.plant.last_zone_balances
+            ht = self.last_fmu_state.get("vps5_fired_heater") or {}
+            self.history.append(
+                {
+                    "sim_h": round(self.clock.sim_time_s / 3600.0, 3),
+                    "crude_pct": round(float((zb.get("crude") or {}).get("fill_pct", 58.0)), 2),
+                    "export_pct": round(float((zb.get("export") or {}).get("fill_pct", 58.0)), 2),
+                    "vps5_skin_f": round(float(ht.get("tube_skin_f", 740.0)), 1),
+                    "plume_ppm": round(float(self.last_plume.get("max_conc_ppm", 0.0)), 2),
+                }
+            )
+
+    def build_state_payload(self) -> Dict[str, Any]:
+        assert self.plant is not None
+        snap = self.plant.snapshot()
+        return {
+            "site_name": "Motiva Port Arthur Refinery — Industrial Co-Sim Twin",
+            "clock": self.clock.to_dict(),
+            "weather": {
+                **self.weather,
+                "active_wind_mph": self.wind_override_mph if self.wind_override_mph is not None else self.weather.get("wind_mph", 10.0),
+                "active_wind_dir_deg": self.wind_override_dir_deg if self.wind_override_dir_deg is not None else self.weather.get("wind_dir_deg", 155.0),
+            },
+            **snap,
+            "fmu": self.last_fmu_state,
+            "plume": self.last_plume,
+            "physicsnemo": self.last_surrogate,
+            "history": list(self.history),
+        }
+
+    async def _broadcast_ws(self, payload: Dict[str, Any]):
+        dead = []
+        for ws in list(self.ws_clients):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.ws_clients.discard(ws)
+
+    async def _loop(self):
+        while True:
+            try:
+                async with self.lock:
+                    sim_dt, n_sub, _ = self.clock.compute_advance()
+                    if sim_dt > 0.0:
+                        await self.execute_step(sim_dt, n_sub=n_sub, commit=True)
+                    payload = self.build_state_payload()
+                if self.ws_clients:
+                    await self._broadcast_ws(payload)
+            except Exception as exc:
+                print(f"[cosim-orchestrator] loop warning: {exc}")
+            await asyncio.sleep(0.5)
+
+
+rt = OrchestratorRuntime()
+
+
+@app.on_event("startup")
+async def on_startup():
+    await rt.initialize()
+
+
+def _touch():
+    rt.last_request_ts = time.time()
+
+
+@app.get("/api/health")
+async def health():
+    warp_health: Dict[str, Any] = {"status": "unreachable"}
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            r = await client.get(f"{WARP_SPATIAL_URL}/health")
+            if r.status_code == 200:
+                warp_health = r.json()
+    except Exception as exc:
+        warp_health = {"status": "error", "error": str(exc)}
+
+    return {
+        "status": "ok",
+        "service": "cosim-orchestrator",
+        "clock": rt.clock.to_dict(),
+        "solvers": {
+            "hydraulics": rt.plant.last_network_summary if rt.plant else {},
+            "thermo": get_thermo_capabilities(),
+            "fmu": {"fmpy_version": rt.fmu.fmpy_version, "loaded_fmus": rt.fmu.loaded_fmus},
+            "warp_spatial": warp_health,
+            "physicsnemo": rt.last_surrogate,
+        },
+        "ws_clients": len(rt.ws_clients),
+        "seconds_since_last_request": round(time.time() - rt.last_request_ts, 1),
+    }
+
+
+@app.get("/api/plant/profile")
+async def get_profile():
+    _touch()
+    assert rt.plant is not None
+    state = rt.build_state_payload()
+    usda = build_simready_usda(
+        site_name="Motiva Port Arthur Refinery",
+        center_lat=MOTIVA_CENTER_LAT,
+        center_lon=MOTIVA_CENTER_LON,
+        fence_way_id=MOTIVA_FENCE_WAY_ID,
+        units=rt.units,
+        tanks=rt.geo.get("tanks", []),
+        pipelines=rt.geo.get("pipelines", []),
+        edges=MOTIVA_EDGES,
+        live_state=state,
+    )
+    return {
+        "site_name": "Motiva Port Arthur Refinery — Industrial Co-Sim Twin",
+        "satellite_bbox": compute_satellite_bbox(),
+        "units": rt.units,
+        "edges": MOTIVA_EDGES,
+        "geospatial": rt.geo,
+        "openusd_summary": summarize_simready_usda(usda),
+    }
+
+
+@app.get("/api/plant/openusd")
+async def export_openusd():
+    _touch()
+    assert rt.plant is not None
+    state = rt.build_state_payload()
+    usda = build_simready_usda(
+        site_name="Motiva Port Arthur Refinery",
+        center_lat=MOTIVA_CENTER_LAT,
+        center_lon=MOTIVA_CENTER_LON,
+        fence_way_id=MOTIVA_FENCE_WAY_ID,
+        units=rt.units,
+        tanks=rt.geo.get("tanks", []),
+        pipelines=rt.geo.get("pipelines", []),
+        edges=MOTIVA_EDGES,
+        live_state=state,
+    )
+    return PlainTextResponse(
+        content=usda,
+        media_type="text/plain",
+        headers={"Content-Disposition": 'attachment; filename="motiva_port_arthur_simready.usda"'},
+    )
+
+
+@app.get("/api/plant/satellite-image")
+async def satellite_image():
+    _touch()
+    try:
+        data, hit = await fetch_satellite_tile(CACHE_DIR)
+        return Response(content=data, media_type="image/jpeg", headers={"X-GCC-Cache": "HIT" if hit else "MISS"})
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Satellite fetch failed: {exc}")
+
+
+@app.get("/api/sim/state")
+async def get_sim_state():
+    _touch()
+    return rt.build_state_payload()
+
+
+class ClockPatch(BaseModel):
+    paused: Optional[bool] = None
+    sim_speed: Optional[float] = None
+    step_dt_s: Optional[float] = None
+    reset: Optional[bool] = None
+
+
+@app.post("/api/sim/clock")
+async def update_clock(req: ClockPatch):
+    _touch()
+    assert rt.plant is not None
+    async with rt.lock:
+        if req.reset:
+            rt.clock.reset()
+            rt.plant.reset_inventories()
+            rt.fmu.reset()
+            rt.history.clear()
+            rt.flare_override_mscfh = None
+            rt.wind_override_mph = None
+            rt.wind_override_dir_deg = None
+            try:
+                async with httpx.AsyncClient(timeout=2.0) as client:
+                    await client.post(f"{WARP_SPATIAL_URL}/plume/reset")
+            except Exception:
+                pass
+            await rt.execute_step(1.0, commit=False)
+        if req.sim_speed is not None:
+            rt.clock.set_speed(req.sim_speed)
+        if req.paused is not None:
+            rt.clock.set_paused(req.paused)
+        if req.step_dt_s is not None and req.step_dt_s > 0.0:
+            n_sub = max(1, min(60, int(req.step_dt_s / rt.clock.max_substep_s) + 1))
+            await rt.execute_step(req.step_dt_s, n_sub=n_sub, commit=True)
+        payload = rt.build_state_payload()
+    if rt.ws_clients:
+        await rt._broadcast_ws(payload)
+    return payload
+
+
+class ControlsPatch(BaseModel):
+    crude_receipt_bpcd: Optional[float] = None
+    crude_charge_bpcd: Optional[float] = None
+    export_demand_bpcd: Optional[float] = None
+    crude_api: Optional[float] = None
+    ambient_temp_f: Optional[float] = None
+    wind_mph: Optional[float] = None
+    wind_dir_deg: Optional[float] = None
+    flare_override_mscfh: Optional[float] = None
+    toggle_unit_outage: Optional[str] = None
+    set_unit_offline: Optional[Dict[str, bool]] = None
+    clear_outages: Optional[bool] = None
+    pipe_roughness_mm: Optional[float] = None
+    hx_fouling_factor: Optional[float] = None
+
+
+@app.post("/api/sim/controls")
+async def update_controls(req: ControlsPatch):
+    _touch()
+    assert rt.plant is not None
+    async with rt.lock:
+        if req.crude_receipt_bpcd is not None:
+            rt.plant.crude_receipt_bpcd = max(0.0, min(800000.0, req.crude_receipt_bpcd))
+        if req.crude_charge_bpcd is not None:
+            rt.plant.crude_charge_bpcd = max(0.0, min(740000.0, req.crude_charge_bpcd))
+        if req.export_demand_bpcd is not None:
+            rt.plant.export_demand_bpcd = max(0.0, min(740000.0, req.export_demand_bpcd))
+        if req.crude_api is not None:
+            rt.plant.crude_api = max(18.0, min(44.0, req.crude_api))
+        if req.ambient_temp_f is not None:
+            rt.plant.ambient_temp_k = (req.ambient_temp_f - 32.0) * 5.0 / 9.0 + 273.15
+        if req.wind_mph is not None:
+            rt.wind_override_mph = max(0.5, min(90.0, req.wind_mph))
+        if req.wind_dir_deg is not None:
+            rt.wind_override_dir_deg = req.wind_dir_deg % 360.0
+        if req.flare_override_mscfh is not None:
+            rt.flare_override_mscfh = max(0.0, req.flare_override_mscfh)
+        if req.clear_outages:
+            rt.plant.offline_units.clear()
+        if req.toggle_unit_outage:
+            if req.toggle_unit_outage in rt.plant.offline_units:
+                rt.plant.offline_units.remove(req.toggle_unit_outage)
+            else:
+                rt.plant.offline_units.add(req.toggle_unit_outage)
+        if req.set_unit_offline:
+            for uid, off in req.set_unit_offline.items():
+                if off:
+                    rt.plant.offline_units.add(uid)
+                else:
+                    rt.plant.offline_units.discard(uid)
+        if req.pipe_roughness_mm is not None:
+            rt.plant.pipe_roughness_mm = max(0.005, min(2.0, req.pipe_roughness_mm))
+        if req.hx_fouling_factor is not None:
+            rt.plant.hx_fouling_factor = max(0.0, min(0.85, req.hx_fouling_factor))
+
+        await rt.execute_step(0.0, commit=False)
+        payload = rt.build_state_payload()
+    if rt.ws_clients:
+        await rt._broadcast_ws(payload)
+    return payload
+
+
+class CalibrateRequest(BaseModel):
+    observations: Optional[List[Dict[str, float]]] = None
+    csv_text: Optional[str] = None
+    iterations: int = 100
+    apply_result: bool = True
+
+
+def _parse_historian_csv(csv_text: str) -> List[Dict[str, float]]:
+    reader = csv.DictReader(io.StringIO(csv_text.strip()))
+    obs: List[Dict[str, float]] = []
+    for row in reader:
+        norm = {k.strip().lower(): v.strip() for k, v in row.items() if k and v is not None}
+        if "flow_kg_s" not in norm or "dp_bar" not in norm:
+            continue
+        item = {"flow_kg_s": float(norm["flow_kg_s"]), "dp_bar": float(norm["dp_bar"])}
+        for opt in ("duty_mw", "coil_out_k", "tube_skin_k"):
+            if opt in norm and norm[opt]:
+                item[opt] = float(norm[opt])
+        obs.append(item)
+    return obs
+
+
+@app.post("/api/sim/calibrate")
+async def run_differentiable_calibration(req: CalibrateRequest):
+    """
+    Forwards historian observations (JSON or uploaded CSV) to NVIDIA Warp 1.20
+    differentiable calibrator (`wp.Tape + Adam`) to jointly fit pipe roughness,
+    valve loss K, and fired-heater fouling factor.
+    """
+    _touch()
+    assert rt.plant is not None
+    observations = req.observations
+    if req.csv_text:
+        observations = _parse_historian_csv(req.csv_text)
+        if not observations:
+            raise HTTPException(status_code=400, detail="CSV must include flow_kg_s and dp_bar columns.")
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        r = await client.post(
+            f"{WARP_SPATIAL_URL}/calibrate",
+            json={
+                "observations": observations,
+                "initial_roughness_mm": rt.plant.pipe_roughness_mm,
+                "initial_valve_k": rt.plant.valve_loss_k,
+                "initial_fouling_factor": rt.plant.hx_fouling_factor,
+                "iterations": req.iterations,
+            },
+        )
+        if r.status_code != 200:
+            raise HTTPException(status_code=502, detail=r.text)
+        res = r.json()
+
+    if req.apply_result and res.get("fitted_roughness_mm"):
+        async with rt.lock:
+            rt.plant.pipe_roughness_mm = float(res["fitted_roughness_mm"])
+            rt.plant.valve_loss_k = float(res["fitted_valve_k"])
+            if res.get("thermal_calibrated") and "fitted_fouling_factor" in res:
+                rt.plant.hx_fouling_factor = float(res["fitted_fouling_factor"])
+            await rt.execute_step(0.0, commit=False)
+    return res
+
+
+@app.websocket("/ws/telemetry")
+async def ws_telemetry(websocket: WebSocket):
+    await websocket.accept()
+    rt.ws_clients.add(websocket)
+    _touch()
+    try:
+        await websocket.send_json(rt.build_state_payload())
+        while True:
+            await websocket.receive_text()
+            _touch()
+    except WebSocketDisconnect:
+        rt.ws_clients.discard(websocket)
+    except Exception:
+        rt.ws_clients.discard(websocket)

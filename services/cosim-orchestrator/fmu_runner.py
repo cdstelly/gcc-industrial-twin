@@ -1,0 +1,161 @@
+"""
+FMI 2.0 / 3.0 Co-Simulation Runner (`FMPy`).
+
+Discovers and natively executes compiled FMI 2.0 `.fmu` binaries in `/app/fmus/`
+(including our compiled `VPS5HeaterCDU.fmu` RK4 heater/column FMU) using
+`fmpy.fmi2.FMU2Slave` (`setReal`, `doStep`, `getReal`).
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import fmpy
+from fmpy import extract, read_model_description
+from fmpy.fmi2 import FMU2Slave
+
+
+class FMIUnitRunner:
+    def __init__(self, fmu_dir: str = "/app/fmus"):
+        self.fmu_dir = Path(fmu_dir)
+        self.fmpy_version = getattr(fmpy, "__version__", "0.3.x")
+        self.loaded_fmus: List[Dict[str, Any]] = []
+        self._slaves: List[Tuple[FMU2Slave, Any, Dict[str, int]]] = []
+        self._vps5_slave: Optional[Tuple[FMU2Slave, Dict[str, int]]] = None
+        self._sim_time_s: float = 0.0
+        self._discover_fmus()
+
+    def _discover_fmus(self):
+        if not self.fmu_dir.exists():
+            return
+        for fmu_path in sorted(self.fmu_dir.glob("*.fmu")):
+            try:
+                md = read_model_description(str(fmu_path))
+                unzipdir = extract(str(fmu_path))
+                if md.coSimulation is None:
+                    continue
+                slave = FMU2Slave(
+                    guid=md.guid,
+                    unzipDirectory=unzipdir,
+                    modelIdentifier=md.coSimulation.modelIdentifier,
+                    instanceName=fmu_path.stem,
+                )
+                slave.instantiate()
+                slave.setupExperiment(startTime=0.0)
+                slave.enterInitializationMode()
+                slave.exitInitializationMode()
+                vrs = {v.name: v.valueReference for v in md.modelVariables}
+                self._slaves.append((slave, md, vrs))
+                if md.modelName == "VPS5HeaterCDU":
+                    self._vps5_slave = (slave, vrs)
+                self.loaded_fmus.append(
+                    {
+                        "name": md.modelName,
+                        "file": fmu_path.name,
+                        "fmi_version": md.fmiVersion,
+                        "variables": len(vrs),
+                        "native_binary": True,
+                    }
+                )
+            except Exception as exc:
+                self.loaded_fmus.append({"file": fmu_path.name, "error": str(exc), "native_binary": False})
+
+    def reset(self):
+        self._sim_time_s = 0.0
+        for slave, _, _ in self._slaves:
+            try:
+                slave.reset()
+                slave.setupExperiment(startTime=0.0)
+                slave.enterInitializationMode()
+                slave.exitInitializationMode()
+            except Exception:
+                pass
+
+    def do_step(
+        self,
+        current_time_s: float,
+        dt_s: float,
+        crude_mdot_kg_s: float,
+        crude_cp_j_kg_k: float,
+        inlet_temp_k: float,
+        target_outlet_k: float,
+        fouling_factor: float,
+        ambient_temp_k: float,
+        online: bool,
+    ) -> Dict[str, Any]:
+        """Executes one native FMI 2.0 `doStep` across loaded `.fmu` slaves."""
+        fmu_outputs: Dict[str, Any] = {}
+        vps5_out: Dict[str, Any] = {}
+
+        if self._vps5_slave is not None:
+            slave, vrs = self._vps5_slave
+            in_refs = [
+                vrs["crude_mdot_kg_s"],
+                vrs["crude_cp_j_kg_k"],
+                vrs["inlet_temp_k"],
+                vrs["target_outlet_k"],
+                vrs["fouling_factor"],
+                vrs["ambient_temp_k"],
+                vrs["online_flag"],
+            ]
+            in_vals = [
+                float(crude_mdot_kg_s),
+                float(crude_cp_j_kg_k),
+                float(inlet_temp_k),
+                float(target_outlet_k),
+                float(fouling_factor),
+                float(ambient_temp_k),
+                1.0 if online else 0.0,
+            ]
+            slave.setReal(in_refs, in_vals)
+            slave.doStep(currentCommunicationPoint=float(current_time_s), communicationStepSize=float(max(0.0, dt_s)))
+
+            out_refs = [
+                vrs["coil_out_k"],
+                vrs["tube_skin_k"],
+                vrs["duty_mw"],
+                vrs["col_flash_k"],
+                vrs["col_press_bar"],
+                vrs["thermal_eff"],
+            ]
+            coil_k, skin_k, duty_mw, flash_k, press_bar, eff = slave.getReal(out_refs)
+            vps5_out = {
+                "mode": "native-fmi2-fmu (VPS5HeaterCDU.fmu)",
+                "online": online,
+                "crude_mdot_kg_s": round(crude_mdot_kg_s, 2),
+                "crude_cp_j_kg_k": round(crude_cp_j_kg_k, 1),
+                "inlet_temp_k": round(inlet_temp_k, 2),
+                "coil_out_k": round(float(coil_k), 2),
+                "coil_out_f": round((float(coil_k) - 273.15) * 9.0 / 5.0 + 32.0, 1),
+                "tube_skin_k": round(float(skin_k), 2),
+                "tube_skin_f": round((float(skin_k) - 273.15) * 9.0 / 5.0 + 32.0, 1),
+                "col_flash_k": round(float(flash_k), 2),
+                "col_press_bar": round(float(press_bar), 3),
+                "duty_mw": round(float(duty_mw), 2),
+                "thermal_eff": round(float(eff), 3),
+                "coking_alarm": float(skin_k) >= 710.9,  # >= 820 F
+            }
+            fmu_outputs["VPS5HeaterCDU"] = vps5_out
+
+        # Step any additional user-mounted FMUs in /app/fmus/
+        for slave, md, vrs in self._slaves:
+            if md.modelName == "VPS5HeaterCDU":
+                continue
+            if dt_s > 0.0:
+                slave.doStep(currentCommunicationPoint=float(current_time_s), communicationStepSize=float(dt_s))
+            vals = {}
+            for name, vr in list(vrs.items())[:12]:
+                try:
+                    vals[name] = round(float(slave.getReal([vr])[0]), 4)
+                except Exception:
+                    pass
+            fmu_outputs[md.modelName] = vals
+
+        self._sim_time_s = current_time_s + dt_s
+        return {
+            "fmpy_version": self.fmpy_version,
+            "native_fmus": self.loaded_fmus,
+            "native_fmu_outputs": fmu_outputs,
+            "vps5_fired_heater": vps5_out,
+        }

@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gulf Coast Cyber — Industrial Co-Sim Digital Twin</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="canvas-3d"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="badge-ind">INDUSTRIAL CO-SIM</span>
+      <span class="brand-title">Motiva Port Arthur · 656k BPCD</span>
+      <span id="solver-badges" class="solver-badges">Loading solvers…</span>
+    </div>
+
+    <div class="clock-bar">
+      <span class="clock-readout" id="sim-clock-readout">0.00 h · 60x</span>
+      <div class="speed-group" id="speed-buttons">
+        <button data-speed="0" title="Pause simulation">⏸</button>
+        <button data-speed="1">1x</button>
+        <button data-speed="10">10x</button>
+        <button data-speed="60" class="active">60x</button>
+        <button data-speed="600">600x</button>
+        <button data-speed="1440">1440x</button>
+        <button data-speed="3600">3600x</button>
+      </div>
+      <button id="btn-step-1h" class="btn-subtle" title="Advance exactly 1 simulated hour">+1h Step</button>
+      <button id="btn-reset" class="btn-subtle" title="Reset clock & inventories">Reset</button>
+    </div>
+
+    <div class="top-actions">
+      <button id="btn-toggle-plume" class="btn-accent active">☁ Warp Plume</button>
+      <button id="btn-toggle-sat" class="btn-subtle active">🛰 Sat</button>
+      <button id="btn-export-usd" class="btn-subtle">⬇ OpenUSD</button>
+    </div>
+  </header>
+
+  <aside class="panel panel-left">
+    <section class="card">
+      <h3>Process Controls (pandapipes + thermo EOS)</h3>
+      <label class="slider-row">
+        <span>Crude Receipt Supply</span>
+        <strong id="lbl-receipt">656,400 BPCD</strong>
+        <input id="sl-receipt" type="range" min="200000" max="750000" step="5000" value="656400" />
+      </label>
+      <label class="slider-row">
+        <span>Refinery Crude Charge</span>
+        <strong id="lbl-charge">656,400 BPCD</strong>
+        <input id="sl-charge" type="range" min="200000" max="720000" step="5000" value="656400" />
+      </label>
+      <label class="slider-row">
+        <span>PAD-1 Export Nomination</span>
+        <strong id="lbl-export">590,000 BPCD</strong>
+        <input id="sl-export" type="range" min="150000" max="700000" step="5000" value="590000" />
+      </label>
+      <label class="slider-row">
+        <span>Crude API Gravity (PRMIX EOS)</span>
+        <strong id="lbl-api">31.5 °API</strong>
+        <input id="sl-api" type="range" min="20" max="41" step="0.5" value="31.5" />
+      </label>
+      <div id="eos-summary" class="mini-grid"></div>
+    </section>
+
+    <section class="card">
+      <h3>Turnaround / Outage Valves (pandapipes)</h3>
+      <div class="outage-grid" id="outage-buttons">
+        <button data-unit="VPS-5">VPS-5 (325k)</button>
+        <button data-unit="VPS-4">VPS-4 (211k)</button>
+        <button data-unit="DCU-2">DCU-2 (95k)</button>
+        <button data-unit="FCCU-3">FCCU-3 (90k)</button>
+        <button data-unit="HCU-2">HCU-2 (62k)</button>
+        <button data-unit="PAD-1">PAD-1 Export</button>
+      </div>
+      <button id="btn-clear-outages" class="btn-subtle full-w">Restore All Units Online</button>
+    </section>
+
+    <section class="card">
+      <h3>NVIDIA Warp 1.20 Plume & Calibration</h3>
+      <label class="slider-row">
+        <span>Wind Speed</span>
+        <strong id="lbl-wind">10.0 mph</strong>
+        <input id="sl-wind" type="range" min="2" max="45" step="1" value="10" />
+      </label>
+      <label class="slider-row">
+        <span>Wind Direction (From N)</span>
+        <strong id="lbl-wind-dir">155°</strong>
+        <input id="sl-wind-dir" type="range" min="0" max="355" step="5" value="155" />
+      </label>
+      <button id="btn-calibrate" class="btn-accent full-w">⚡ Calibrate Hydraulics + Heater (Warp wp.Tape)</button>
+      <label class="btn-subtle full-w file-btn">
+        📄 Upload Historian CSV (`flow_kg_s,dp_bar,…`)
+        <input id="input-csv" type="file" accept=".csv,text/csv" style="display:none;" />
+      </label>
+      <div id="calib-result" class="note-box"></div>
+    </section>
+  </aside>
+
+  <aside class="panel panel-right">
+    <section class="card">
+      <h3>182 OSM Tanks · Zone Ullage Horizons</h3>
+      <table class="data-table">
+        <thead>
+          <tr><th>Zone</th><th>Fill</th><th>Net BPCD</th><th>Horizon</th></tr>
+        </thead>
+        <tbody id="zone-tbody"></tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h3>pandapipes Trunk Hydraulics (Darcy-Weisbach)</h3>
+      <table class="data-table">
+        <thead>
+          <tr><th>Trunk</th><th>ΔP bar</th><th>ṁ kg/s</th><th>v m/s</th></tr>
+        </thead>
+        <tbody id="pipe-tbody"></tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h3>Live Trends (Crude % · Export % · VPS-5 Skin °F)</h3>
+      <canvas id="trend-canvas" width="320" height="86"></canvas>
+    </section>
+
+    <section class="card">
+      <h3>FMPy Native FMU · Steam · Warp Plume</h3>
+      <div id="physics-cards" class="mini-grid"></div>
+    </section>
+
+    <section class="card" id="inspector-card" style="display:none;">
+      <h3 id="inspector-title">Inspector</h3>
+      <div id="inspector-body" class="note-box"></div>
+    </section>
+  </aside>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
