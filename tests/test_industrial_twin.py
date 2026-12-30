@@ -1,5 +1,5 @@
 """
-Expanded End-to-End Verification Suite for `gcc-industrial-twin` (Sprint 2).
+Expanded End-to-End Verification Suite for `gcc-industrial-twin` (Sprints 2 & 3).
 
 Validates:
   1. Service health across cosim-orchestrator, warp-spatial, and bi-directional ot-gateway.
@@ -10,6 +10,8 @@ Validates:
   6. `pandapipes` Turnaround Outage test: taking VPS-5 offline physically fills North Crude tanks & cools heater.
   7. NVIDIA Warp 1.20 3D Plume PDE + Joint CSV Historian Autodiff (`wp.Tape` fits roughness, valve K & heater fouling).
   8. Bi-Directional Modbus/TCP Coil Writeback (`COIL_00001 = 0` trips VPS-5 offline & logs to OT audit).
+  9. Twin-Native MCP Server (`:8096`) health, 9 exposed tools, and live Streamable HTTP JSON-RPC `/mcp`.
+ 10. Spatial Camera / FLIR / IIoT Edge Sensor Feeds + Plant Operations Copilot Chat (`/api/chat`) + Web HUD UI.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import urllib.request
 BASE = "http://127.0.0.1:8090"
 WARP = "http://127.0.0.1:8091"
 OT = "http://127.0.0.1:8095"
+MCP = "http://127.0.0.1:8096"
 UI = "http://127.0.0.1:3090"
 
 
@@ -192,4 +195,151 @@ def test_08_bidirectional_modbus_coil_writeback():
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
     with urllib.request.urlopen(f"{UI}/", timeout=10) as resp:
         assert resp.status == 200
-        assert "trend-canvas" in resp.read().decode("utf-8")
+        html = resp.read().decode("utf-8")
+        assert "trend-canvas" in html
+        assert "camera-modal" in html
+        assert "chat-drawer" in html
+
+
+def _mcp_rpc(method: str, params: dict, session_id: str | None = None, req_id: int = 1):
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    if session_id:
+        headers["mcp-session-id"] = session_id
+    payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
+    req = urllib.request.Request(
+        f"{MCP}/mcp",
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        sid = resp.headers.get("mcp-session-id") or session_id
+        raw = resp.read().decode("utf-8")
+        if raw.strip().startswith("{"):
+            return json.loads(raw), sid
+        # Parse SSE stream `data: {...}`
+        for line in raw.splitlines():
+            if line.startswith("data:"):
+                data = line[len("data:") :].strip()
+                if data:
+                    return json.loads(data), sid
+        raise AssertionError(f"Unparseable MCP response: {raw[:400]}")
+
+
+def test_09_twin_mcp_server_and_tools():
+    h = get_json(f"{MCP}/health")
+    assert h["status"] == "ok"
+    assert h["tool_count"] == 9, f"Expected 9 MCP tools, got {h}"
+    assert "get_plant_overview" in h["tools"]
+    assert "get_camera_and_sensor_feeds" in h["tools"]
+    assert "run_whatif_simulation" in h["tools"]
+
+    tools_rest = get_json(f"{MCP}/tools")
+    assert len(tools_rest["tools"]) == 9
+
+    # Real MCP Streamable HTTP JSON-RPC handshake + tools/call
+    init_resp, sid = _mcp_rpc(
+        "initialize",
+        {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "gcc-verify", "version": "1.0.0"},
+        },
+        req_id=1,
+    )
+    assert "result" in init_resp, f"MCP initialize failed: {init_resp}"
+
+    # Send notifications/initialized (best-effort; Streamable HTTP may return 202)
+    notif_headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+    if sid:
+        notif_headers["mcp-session-id"] = sid
+    notif_req = urllib.request.Request(
+        f"{MCP}/mcp",
+        data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}).encode("utf-8"),
+        headers=notif_headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(notif_req, timeout=10) as _:
+        pass
+
+    list_resp, sid = _mcp_rpc("tools/list", {}, session_id=sid, req_id=2)
+    tool_names = [t["name"] for t in list_resp["result"]["tools"]]
+    assert len(tool_names) == 9
+    assert "inspect_unit" in tool_names
+
+    call_resp, _ = _mcp_rpc(
+        "tools/call",
+        {"name": "inspect_unit", "arguments": {"unit_id": "VPS-5"}},
+        session_id=sid,
+        req_id=3,
+    )
+    text_blob = call_resp["result"]["content"][0]["text"]
+    parsed = json.loads(text_blob)
+    assert parsed["unit_id"] == "VPS-5"
+    assert "native_fmu" in parsed
+
+
+def test_10_spatial_cameras_and_plant_chat():
+    post_json(f"{BASE}/api/sim/clock", {"paused": True, "reset": True})
+
+    # 1. Verify all 6 spatial camera / FLIR / IIoT sensor feeds
+    feeds_resp = get_json(f"{BASE}/api/sensors/feeds")
+    assert feeds_resp["count"] == 6, f"Expected 6 spatial feeds, got {feeds_resp['count']}"
+    feed_ids = {f["id"] for f in feeds_resp["feeds"]}
+    assert {"CAM-FLARE-IR", "CAM-CRUDE-WALK", "CAM-VPS5-HEATER", "CAM-PAD1-RACK", "SNS-H2S-FENCE", "SNS-VIB-PUMP"} == feed_ids
+
+    # 2. Verify alarm cueing reacts when VPS-5 is tripped offline
+    post_json(f"{BASE}/api/sim/controls", {"toggle_unit_outage": "VPS-5"})
+    feeds_alarm = get_json(f"{BASE}/api/sensors/feeds")
+    vps5_cam = next(f for f in feeds_alarm["feeds"] if f["id"] == "CAM-VPS5-HEATER")
+    assert vps5_cam["alarm"] is True, f"Expected CAM-VPS5-HEATER alarm=True during VPS-5 outage: {vps5_cam}"
+    post_json(f"{BASE}/api/sim/controls", {"toggle_unit_outage": "VPS-5"})  # restore
+
+    # 3. Verify Plant Operations Copilot Chat queries + structured UI actions
+    c_vps5 = post_json(f"{BASE}/api/chat", {"question": "Inspect VPS-5 heater status and tube skin"})
+    assert "VPS-5" in c_vps5["answer"]
+    assert any(a["type"] == "focus_unit" and a["unit_id"] == "VPS-5" for a in c_vps5.get("actions", []))
+
+    c_tank = post_json(f"{BASE}/api/chat", {"question": "Show tank 0 level and hydrostatic head"})
+    assert "Tank #0" in c_tank["answer"] or "tank 0" in c_tank["answer"].lower()
+    assert any(a["type"] == "focus_tank" and a["tank_index"] == 0 for a in c_tank.get("actions", []))
+
+    c_cam = post_json(f"{BASE}/api/chat", {"question": "Open the flare IR camera feed"})
+    assert "CAM-FLARE-IR" in c_cam["answer"]
+    assert any(a["type"] == "open_camera" and a["feed_id"] == "CAM-FLARE-IR" for a in c_cam.get("actions", []))
+
+    c_ot = post_json(f"{BASE}/api/chat", {"question": "Check Modbus and OPC-UA audit log"})
+    assert "OPC-UA" in c_ot["answer"] or "Modbus" in c_ot["answer"]
+
+    # 4. Verify web-ui nginx proxy to twin-mcp
+    proxy_mcp = get_json(f"{UI}/mcp-api/health")
+    assert proxy_mcp["status"] == "ok" and proxy_mcp["tool_count"] == 9
+
+    # Leave clock running cleanly at 60x
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
+
+
+if __name__ == "__main__":
+    tests = [
+        test_01_health_and_solvers,
+        test_02_openusd_simready_stage,
+        test_03_multistage_peng_robinson_vle_and_steam,
+        test_04_native_fmi2_fmu_fouling_physics,
+        test_05_simclock_timescale_and_mass_conservation,
+        test_06_pandapipes_vps5_turnaround_ullage_and_cooldown,
+        test_07_warp_plume_and_joint_csv_calibration,
+        test_08_bidirectional_modbus_coil_writeback,
+        test_09_twin_mcp_server_and_tools,
+        test_10_spatial_cameras_and_plant_chat,
+    ]
+    for fn in tests:
+        print(f"Running {fn.__name__}...", end=" ", flush=True)
+        fn()
+        print("PASS")
+    print(f"\nALL {len(tests)} INDUSTRIAL TWIN TESTS PASSED")

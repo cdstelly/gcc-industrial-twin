@@ -32,9 +32,12 @@
     </div>
 
     <div class="top-actions">
-      <button id="btn-toggle-plume" class="btn-accent active">☁ Warp Plume</button>
+      <button id="btn-toggle-cams" class="btn-accent active" title="Toggle clickable 3D camera & sensor beacons">📷 Cams</button>
+      <button id="btn-alarm-cue" class="btn-subtle" title="Jump to highest-priority alarm camera">🚨 Cue Cam</button>
+      <button id="btn-toggle-chat" class="btn-accent" title="Open Plant Operations Copilot Chat & MCP Info">💬 Plant Chat</button>
+      <button id="btn-toggle-plume" class="btn-accent active">☁ Plume</button>
       <button id="btn-toggle-sat" class="btn-subtle active">🛰 Sat</button>
-      <button id="btn-export-usd" class="btn-subtle">⬇ OpenUSD</button>
+      <button id="btn-export-usd" class="btn-subtle">⬇ USD</button>
     </div>
   </header>
 
@@ -129,11 +132,55 @@
       <div id="physics-cards" class="mini-grid"></div>
     </section>
 
+    <section class="card">
+      <h3>Spatial Cameras & IIoT Edge Feeds</h3>
+      <div id="feeds-list" class="feeds-list"></div>
+    </section>
+
     <section class="card" id="inspector-card" style="display:none;">
       <h3 id="inspector-title">Inspector</h3>
       <div id="inspector-body" class="note-box"></div>
     </section>
   </aside>
+
+  <!-- Live Camera / FLIR / Sensor Pop-Over Modal -->
+  <div id="camera-modal" class="cam-modal" style="display:none;">
+    <div class="cam-head">
+      <div>
+        <span id="cam-badge" class="badge-ind">LIVE FLIR</span>
+        <strong id="cam-title">Camera Feed</strong>
+        <div id="cam-mount" class="cam-sub"></div>
+      </div>
+      <button id="btn-close-cam" class="btn-subtle">✕</button>
+    </div>
+    <canvas id="cam-canvas" width="420" height="230"></canvas>
+    <div id="cam-meta" class="cam-meta"></div>
+  </div>
+
+  <!-- Conversational Plant Operations Copilot + MCP Drawer -->
+  <div id="chat-drawer" class="chat-drawer" style="display:none;">
+    <div class="cam-head">
+      <div>
+        <span class="badge-ind">MCP + COPILOT</span>
+        <strong>Plant Operations Chat</strong>
+        <div class="cam-sub">MCP Endpoint: <code>http://127.0.0.1:8096/mcp</code> · <span id="mcp-tool-count">9 tools</span></div>
+      </div>
+      <button id="btn-close-chat" class="btn-subtle">✕</button>
+    </div>
+    <div id="chat-messages" class="chat-messages">
+      <div class="msg msg-bot">Ask about any tank (<code>tank 0</code>), unit (<code>VPS-5</code>), <code>ullage horizons</code>, <code>pipes</code>, <code>modbus audit</code>, <code>flare plume</code>, <code>history</code>, or <code>cameras</code>.</div>
+    </div>
+    <div class="chat-chips">
+      <button data-q="What are the tank ullage horizons?">Ullage</button>
+      <button data-q="Inspect VPS-5 status and heater skin">VPS-5</button>
+      <button data-q="Show me the flare camera">Flare Cam</button>
+      <button data-q="Show recent Modbus and OPC-UA audit events">OT Audit</button>
+    </div>
+    <form id="chat-form" class="chat-form">
+      <input id="chat-input" type="text" placeholder="Ask about tanks, valves, tags, history, cameras…" autocomplete="off" />
+      <button type="submit" class="btn-accent">Send</button>
+    </form>
+  </div>
 
   <script type="module" src="/app.js"></script>
 </body>

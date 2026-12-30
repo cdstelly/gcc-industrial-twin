@@ -42,10 +42,13 @@ from motiva_data import (
     load_motiva_geospatial,
 )
 from shared.usd_simready import build_simready_usda, summarize_simready_usda
+from plant_chat import answer_plant_question
+from sensors_cameras import build_spatial_feeds
 from sim_clock import SimClock
 from thermo_props import get_thermo_capabilities
 
 WARP_SPATIAL_URL = os.getenv("WARP_SPATIAL_URL", "http://warp-spatial:8091")
+OT_GATEWAY_URL = os.getenv("OT_GATEWAY_URL", "http://ot-gateway:8095")
 PHYSICSNEMO_URL = os.getenv("PHYSICSNEMO_URL", "").strip()
 CACHE_DIR = Path(os.getenv("CACHE_DIR", "/app/data_cache"))
 FMU_DIR = os.getenv("FMU_DIR", "/app/fmus")
@@ -180,7 +183,7 @@ class OrchestratorRuntime:
     def build_state_payload(self) -> Dict[str, Any]:
         assert self.plant is not None
         snap = self.plant.snapshot()
-        return {
+        base = {
             "site_name": "Motiva Port Arthur Refinery — Industrial Co-Sim Twin",
             "clock": self.clock.to_dict(),
             "weather": {
@@ -194,6 +197,8 @@ class OrchestratorRuntime:
             "physicsnemo": self.last_surrogate,
             "history": list(self.history),
         }
+        base["sensor_feeds"] = build_spatial_feeds(self.units, self.geo.get("tanks", []), base)
+        return base
 
     async def _broadcast_ws(self, payload: Dict[str, Any]):
         dead = []
@@ -485,6 +490,33 @@ async def run_differentiable_calibration(req: CalibrateRequest):
                 rt.plant.hx_fouling_factor = float(res["fitted_fouling_factor"])
             await rt.execute_step(0.0, commit=False)
     return res
+
+
+@app.get("/api/sensors/feeds")
+async def get_sensor_feeds():
+    _touch()
+    st = rt.build_state_payload()
+    return st["sensor_feeds"]
+
+
+class ChatRequest(BaseModel):
+    question: str
+
+
+@app.post("/api/chat")
+async def plant_chat(req: ChatRequest):
+    _touch()
+    st = rt.build_state_payload()
+    prof = {"units": rt.units, "geospatial": rt.geo}
+    ot_audit: Dict[str, Any] = {"count": 0, "events": []}
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            r = await client.get(f"{OT_GATEWAY_URL}/audit")
+            if r.status_code == 200:
+                ot_audit = r.json()
+    except Exception:
+        pass
+    return await answer_plant_question(req.question, st, prof, st["sensor_feeds"], ot_audit)
 
 
 @app.websocket("/ws/telemetry")

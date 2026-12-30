@@ -6,6 +6,8 @@ const state = {
   live: null,
   showPlume: true,
   showSat: true,
+  showCams: true,
+  activeFeedId: null,
   selectedTank: null,
   selectedUnit: null,
 };
@@ -16,8 +18,12 @@ let instTanks = null;
 let instTankLiquid = null;
 let instPlume = null;
 let windArrow = null;
+let camGroup = null;
+let camBeacons = {};
+let clickableCams = [];
 let unitMeshes = {};
 let clickableUnits = [];
+let camAnimFrame = 0;
 
 const fmt = (n) => Number(n ?? 0).toLocaleString("en-US");
 
@@ -59,6 +65,14 @@ function init3D() {
     mouse.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(mouse, camera);
 
+    if (state.showCams && clickableCams.length) {
+      const cHits = raycaster.intersectObjects(clickableCams, false);
+      if (cHits.length && cHits[0].object.userData.feedId) {
+        openCameraModal(cHits[0].object.userData.feedId);
+        return;
+      }
+    }
+
     const uHits = raycaster.intersectObjects(clickableUnits, false);
     if (uHits.length && uHits[0].object.userData.unitId) {
       state.selectedUnit = uHits[0].object.userData.unitId;
@@ -84,7 +98,16 @@ function init3D() {
 
   const loop = () => {
     requestAnimationFrame(loop);
+    camAnimFrame++;
     controls.update();
+    // Subtle pulse on camera/sensor beacons
+    const pulse = 1.0 + Math.sin(camAnimFrame * 0.08) * 0.14;
+    for (const [fid, b] of Object.entries(camBeacons)) {
+      b.rotation.y += 0.015;
+      const isAlarm = b.userData.alarm;
+      b.scale.setScalar(isAlarm ? pulse * 1.25 : 1.0);
+    }
+    if (state.activeFeedId) renderLiveCameraCanvas();
     renderer.render(scene, camera);
   };
   loop();
@@ -163,6 +186,9 @@ function buildSceneFromProfile(profile) {
   const flPos = flUnit ? new THREE.Vector3(flUnit.scene_xy[0], 12, flUnit.scene_xy[1]) : new THREE.Vector3(-27, 12, 1);
   windArrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), flPos, 11, 0x38bdf8, 2.8, 1.8);
   scene.add(windArrow);
+
+  camGroup = new THREE.Group();
+  scene.add(camGroup);
 
   // 22 Process Units
   for (const u of profile.units || []) {
@@ -251,6 +277,131 @@ function renderTrendChart(history) {
   ctx.fillStyle = "#94a3b8";
   ctx.font = "9px ui-monospace, Menlo, monospace";
   ctx.fillText("Crude% (cyan)  Export% (green)  VPS5 Skin°F (orange)", 6, 11);
+}
+
+function syncCameraBeacons(feedsBundle) {
+  const feeds = feedsBundle?.feeds || [];
+  if (!camGroup) return;
+  camGroup.visible = state.showCams;
+
+  for (const f of feeds) {
+    if (!camBeacons[f.id]) {
+      const isCam = f.kind.startsWith("camera");
+      const geo = isCam ? new THREE.OctahedronGeometry(1.15, 0) : new THREE.ConeGeometry(0.95, 2.1, 6);
+      const mat = new THREE.MeshBasicMaterial({ color: isCam ? 0x22d3ee : 0xa855f7 });
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(f.scene_pos[0], f.scene_pos[1], f.scene_pos[2]);
+      m.userData = { feedId: f.id, alarm: false };
+      camGroup.add(m);
+      camBeacons[f.id] = m;
+      clickableCams.push(m);
+    }
+    const b = camBeacons[f.id];
+    b.userData.alarm = Boolean(f.alarm);
+    const baseCol = f.kind.startsWith("camera") ? 0x22d3ee : 0xa855f7;
+    b.material.color.setHex(f.alarm ? 0xef4444 : baseCol);
+  }
+
+  // Render right-panel clickable feeds list
+  const listEl = document.getElementById("feeds-list");
+  if (listEl) {
+    listEl.innerHTML = feeds.map((f) => {
+      const icon = f.kind === "camera_flir" ? "🌡" : f.kind === "camera_cctv" ? "📷" : "📡";
+      return `<button class="feed-row ${f.alarm ? "alarm" : ""}" data-feed="${f.id}">
+        <span>${icon} <strong>${f.id}</strong></span>
+        <span class="f-metric">${f.primary_metric}</span>
+      </button>`;
+    }).join("");
+    listEl.querySelectorAll(".feed-row").forEach((btn) => {
+      btn.addEventListener("click", () => openCameraModal(btn.dataset.feed));
+    });
+  }
+}
+
+function openCameraModal(feedId) {
+  state.activeFeedId = feedId;
+  document.getElementById("camera-modal").style.display = "block";
+  renderLiveCameraCanvas();
+}
+
+function renderLiveCameraCanvas() {
+  const feeds = state.live?.sensor_feeds?.feeds || [];
+  const f = feeds.find((x) => x.id === state.activeFeedId);
+  if (!f) return;
+  document.getElementById("cam-title").textContent = `${f.id} — ${f.name}`;
+  document.getElementById("cam-mount").textContent = `${f.mount} · ${f.stream_url}`;
+  document.getElementById("cam-badge").textContent = f.alarm ? "ALARM CUE" : (f.kind === "camera_flir" ? "FLIR IR" : f.kind === "camera_cctv" ? "CCTV PTZ" : "IIoT EDGE");
+  document.getElementById("cam-meta").textContent =
+    `Metric: ${f.primary_metric}` + (f.alarm_reason ? ` | ALERT: ${f.alarm_reason}` : " | Status: NOMINAL");
+
+  const cv = document.getElementById("cam-canvas");
+  const ctx = cv.getContext("2d");
+  const W = cv.width, H = cv.height;
+  const t = camAnimFrame * 0.06;
+  ctx.clearRect(0, 0, W, H);
+
+  if (f.render_mode === "flir_flare") {
+    const grd = ctx.createLinearGradient(0, 0, 0, H);
+    grd.addColorStop(0, "#0b0426"); grd.addColorStop(1, "#1e1b4b");
+    ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+    // Flare stack derrick
+    ctx.fillStyle = "#312e81"; ctx.fillRect(W * 0.34, H * 0.56, 14, H * 0.44);
+    const rate = Number(f.telemetry?.flare_mscfh || 14);
+    const wind = Number(f.telemetry?.wind_mph || 10);
+    const len = Math.min(210, 42 + rate * 0.9);
+    for (let i = 0; i < 16; i++) {
+      const frac = i / 16;
+      const x = W * 0.35 + 7 + frac * len + Math.sin(t * 2.2 + i) * (4 + wind * 0.2);
+      const y = H * 0.55 - frac * 55 + Math.cos(t * 1.8 + i) * 6;
+      const rad = (26 - frac * 14) * (1 + Math.min(0.8, rate / 180));
+      ctx.fillStyle = frac < 0.3 ? "rgba(254,240,138,0.85)" : frac < 0.65 ? "rgba(249,115,22,0.55)" : "rgba(239,68,68,0.22)";
+      ctx.beginPath(); ctx.arc(x, y, Math.max(4, rad), 0, Math.PI * 2); ctx.fill();
+    }
+  } else if (f.render_mode === "flir_heater") {
+    ctx.fillStyle = "#160728"; ctx.fillRect(0, 0, W, H);
+    const skin = Number(f.telemetry?.tube_skin_f || 745);
+    const hot = Math.max(0, Math.min(1, (skin - 300) / 550));
+    for (let i = 0; i < 10; i++) {
+      const x = 36 + i * 36;
+      const shimmer = Math.sin(t + i * 0.7) * 0.08;
+      const hue = Math.max(0, 55 - (hot + shimmer) * 55);
+      ctx.fillStyle = `hsl(${hue}, 95%, ${30 + hot * 42}%)`;
+      ctx.fillRect(x, 22, 18, H - 44);
+    }
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    ctx.font = "11px ui-monospace, Menlo, monospace";
+    ctx.fillText(`PEAK TUBE SKIN: ${skin.toFixed(1)} °F   DUTY: ${f.telemetry?.duty_mw ?? 0} MW`, 14, H - 10);
+  } else if (f.render_mode === "cctv_tank_walkway" || f.render_mode === "cctv_manifold") {
+    ctx.fillStyle = "#0b1322"; ctx.fillRect(0, 0, W, H);
+    const fill = Number(f.telemetry?.zone_fill_pct ?? f.telemetry?.export_fill_pct ?? 58);
+    // Tank silhouette + live sight-glass gauge
+    ctx.strokeStyle = "#64748b"; ctx.lineWidth = 2;
+    ctx.strokeRect(55, 45, 220, 145);
+    const lh = (Math.max(5, Math.min(98, fill)) / 100) * 141;
+    ctx.fillStyle = fill >= 90 ? "rgba(239,68,68,0.65)" : "rgba(56,189,248,0.48)";
+    ctx.fillRect(57, 188 - lh, 216, lh);
+    // Catwalk handrail lines
+    ctx.strokeStyle = "#94a3b8"; ctx.beginPath(); ctx.moveTo(20, 45); ctx.lineTo(395, 45); ctx.stroke();
+    ctx.fillStyle = "#e2e8f0"; ctx.font = "12px ui-monospace, Menlo, monospace";
+    ctx.fillText(`LEVEL: ${fill.toFixed(2)}%`, 290, 95);
+    ctx.fillText(`NET: ${fmt(f.telemetry?.net_flow_bpcd ?? f.telemetry?.export_bpcd ?? 0)} BPCD`, 290, 118);
+  } else {
+    ctx.fillStyle = "#06101f"; ctx.fillRect(0, 0, W, H);
+    const amp = Number(f.telemetry?.rms_mm_s ?? f.telemetry?.h2s_ppm ?? 2.0);
+    ctx.strokeStyle = f.alarm ? "#ef4444" : "#22d3ee"; ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let x = 0; x < W; x += 4) {
+      const y = H * 0.5 + Math.sin(x * 0.06 + t * 2.5) * Math.min(80, amp * 8) + Math.sin(x * 0.19 - t * 4) * Math.min(24, amp * 3);
+      if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+
+  // Timestamp & REC OSD
+  ctx.fillStyle = "rgba(0,0,0,0.55)"; ctx.fillRect(8, 8, 225, 20);
+  ctx.fillStyle = f.alarm ? "#f87171" : "#34d399";
+  ctx.font = "10px ui-monospace, Menlo, monospace";
+  ctx.fillText(`● LIVE  ${f.id}  SIM ${(state.live?.clock?.sim_hours ?? 0).toFixed(2)}h`, 14, 21);
 }
 
 function updatePlume3D(plume) {
@@ -376,6 +527,7 @@ function renderTelemetry(st) {
   updateTankLiquids3D(st.tanks);
   updateWindArrow(st.weather);
   renderTrendChart(st.history);
+  syncCameraBeacons(st.sensor_feeds);
   updatePlume3D(pl);
   renderInspector();
 }
@@ -427,6 +579,62 @@ function wireUI() {
   document.getElementById("btn-clear-outages").addEventListener("click", async () => {
     const st = await postJson("/api/sim/controls", { clear_outages: true });
     renderTelemetry(st);
+  });
+
+  document.getElementById("btn-toggle-cams").addEventListener("click", (e) => {
+    state.showCams = !state.showCams;
+    e.currentTarget.classList.toggle("active", state.showCams);
+    if (camGroup) camGroup.visible = state.showCams;
+  });
+  document.getElementById("btn-alarm-cue").addEventListener("click", () => {
+    const cue = state.live?.sensor_feeds?.recommended_cue_feed || "CAM-FLARE-IR";
+    openCameraModal(cue);
+  });
+  document.getElementById("btn-close-cam").addEventListener("click", () => {
+    state.activeFeedId = null;
+    document.getElementById("camera-modal").style.display = "none";
+  });
+
+  // Plant Copilot Chat Drawer
+  const chatDrawer = document.getElementById("chat-drawer");
+  document.getElementById("btn-toggle-chat").addEventListener("click", () => {
+    chatDrawer.style.display = chatDrawer.style.display === "none" ? "flex" : "none";
+  });
+  document.getElementById("btn-close-chat").addEventListener("click", () => {
+    chatDrawer.style.display = "none";
+  });
+  const appendChat = (role, text) => {
+    const box = document.getElementById("chat-messages");
+    const div = document.createElement("div");
+    div.className = `msg ${role === "user" ? "msg-user" : "msg-bot"}`;
+    div.textContent = text;
+    box.appendChild(div);
+    box.scrollTop = box.scrollHeight;
+  };
+  const sendChatQuestion = async (q) => {
+    if (!q.trim()) return;
+    appendChat("user", q);
+    try {
+      const res = await postJson("/api/chat", { question: q });
+      appendChat("bot", `[${res.engine}]\n${res.answer}`);
+      for (const act of res.actions || []) {
+        if (act.type === "open_camera") openCameraModal(act.feed_id);
+        if (act.type === "focus_unit") { state.selectedUnit = act.unit_id; state.selectedTank = null; renderInspector(); }
+        if (act.type === "focus_tank") { state.selectedTank = act.tank_index; state.selectedUnit = null; renderInspector(); }
+      }
+    } catch (err) {
+      appendChat("bot", `Chat error: ${err}`);
+    }
+  };
+  document.getElementById("chat-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = document.getElementById("chat-input");
+    const q = inp.value;
+    inp.value = "";
+    sendChatQuestion(q);
+  });
+  document.querySelectorAll(".chat-chips button").forEach((b) => {
+    b.addEventListener("click", () => sendChatQuestion(b.dataset.q));
   });
 
   document.getElementById("btn-toggle-plume").addEventListener("click", (e) => {

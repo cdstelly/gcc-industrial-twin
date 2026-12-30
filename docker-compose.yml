@@ -23,10 +23,14 @@ services:
     container_name: gcc-ind-cosim
     environment:
       WARP_SPATIAL_URL: http://warp-spatial:8091
+      OT_GATEWAY_URL: http://ot-gateway:8095
+      LMSTUDIO_BASE_URL: ${LMSTUDIO_BASE_URL:-http://host.docker.internal:1234/v1}
       PHYSICSNEMO_URL: ${PHYSICSNEMO_URL:-}
       CACHE_DIR: /app/data_cache
       FMU_DIR: /app/fmus
       PORT: "8090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ind_cache:/app/data_cache
     ports:
@@ -66,6 +70,29 @@ services:
       timeout: 3s
       retries: 15
 
+  twin-mcp:
+    build:
+      context: ./services/twin-mcp
+    container_name: gcc-ind-twin-mcp
+    environment:
+      COSIM_URL: http://cosim-orchestrator:8090
+      OT_URL: http://ot-gateway:8095
+      PORT: "8096"
+    ports:
+      - "127.0.0.1:8096:8096"
+    depends_on:
+      cosim-orchestrator:
+        condition: service_healthy
+      ot-gateway:
+        condition: service_healthy
+    networks:
+      - sim_net
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8096/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
   web-ui:
     build:
       context: ./services/web-ui
@@ -74,6 +101,10 @@ services:
       - "127.0.0.1:3090:80"
     depends_on:
       cosim-orchestrator:
+        condition: service_healthy
+      ot-gateway:
+        condition: service_healthy
+      twin-mcp:
         condition: service_healthy
     networks:
       - sim_net
