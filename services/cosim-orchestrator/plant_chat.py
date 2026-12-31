@@ -246,9 +246,35 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
                     "tv401_pos_pct": {"type": "number"},
                     "bdv401_open": {"type": "boolean"},
                     "antifoam_enabled": {"type": "boolean"},
+                    "k502_mr_speed_pct": {"type": "number"},
+                    "e501_fouling_rf": {"type": "number"},
+                    "rollover_active": {"type": "boolean"},
+                    "esd701_armed": {"type": "boolean"},
                     "reset": {"type": "boolean"},
                 },
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "compare_sites",
+            "description": "Compare ALL registered Gulf Coast Cyber facilities side-by-side (Motiva Port Arthur Refinery vs. Cheniere Sabine Pass LNG): units, storage ullage, Tier-2 skids, active alarms, and solver KPIs without changing the active viewport.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "switch_active_site",
+            "description": "Switch the active facility rendered in the 3D HUD & OT gateway ('motiva_port_arthur' or 'sabine_pass_lng'). Call ONLY when the operator explicitly asks to switch plants.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "site_id": {"type": "string", "description": "'motiva_port_arthur' or 'sabine_pass_lng'."}
+                },
+                "required": ["site_id"],
             },
         },
     },

@@ -153,6 +153,40 @@ class OrchestratorRuntime:
             cyber_ids=self.last_cyber_ids,
         )
 
+    async def get_site_snapshot(self, site_id: Optional[str] = None) -> tuple[SitePack, Dict[str, Any]]:
+        """Non-destructively retrieve any registered site's live snapshot without disturbing the active UI site."""
+        if not site_id or site_id.strip() == self.registry.active_site_id:
+            return self.site, self.build_state_payload()
+        sid = site_id.strip()
+        if self.registry.get(sid) is None:
+            raise KeyError(f"Unknown site_id '{sid}'")
+        async with self.lock:
+            site = await self.registry.ensure_initialized(sid, CACHE_DIR)
+            if not site.list_skids().get("skids"):
+                site.step(1.0, 1, 0.0, None, None, None)
+            snap = site.build_state_payload(
+                clock_dict={"sim_time_s": 0.0, "sim_hours": 0.0, "sim_days": 0.0, "sim_speed": 0.0, "paused": True},
+                wind_override_mph=None,
+                wind_override_dir_deg=None,
+                flare_override_mscfh=None,
+                plume={"available": True, "device": "standby", "max_conc_ppm": 0.0, "plume_extent_m": 0.0},
+                physicsnemo={"available": False},
+                history=[],
+                active_cyber_drill=None,
+                cyber_ids={"ids": {"status": "NOMINAL", "alert_count": len(site.list_skids().get("skids", {}) and []), "highest_severity": "OK", "alerts": []}, "audit": {"count": 0, "events": []}},
+            )
+            site_alerts = snap.get("site_ids_alerts") or []
+            if site_alerts:
+                snap["cyber_lab"]["ids"] = {
+                    "status": "ALERT",
+                    "alert_count": len(site_alerts),
+                    "highest_severity": site_alerts[0].get("severity", "HIGH"),
+                    "spoof": {"active": False},
+                    "reported_vs_physics": {},
+                    "alerts": site_alerts,
+                }
+            return site, snap
+
     async def _reset_active_site_internal(self):
         self.clock.reset()
         self.site.reset()
@@ -267,6 +301,148 @@ async def select_site(req: SiteSelectRequest):
     if rt.ws_clients:
         await rt._broadcast_ws(state)
     return {"active_site_id": rt.registry.active_site_id, "profile": profile, "state": state}
+
+
+@app.get("/api/sites/compare")
+async def compare_sites():
+    """Non-destructive side-by-side fleet comparison across all registered industrial facilities."""
+    _touch()
+    items: List[Dict[str, Any]] = []
+    for meta in rt.registry.list_sites():
+        sid = meta["site_id"]
+        site, st = await rt.get_site_snapshot(sid)
+        skids_b = site.list_skids()
+        skid_alarms = sum(int((s.get("summary") or {}).get("alarm_count", 0)) for s in (skids_b.get("skids") or {}).values())
+        ids_alerts = (st.get("cyber_lab") or {}).get("ids", {}).get("alerts") or st.get("site_ids_alerts") or []
+        items.append(
+            {
+                "site_id": sid,
+                "site_name": site.site_name,
+                "short_name": site.short_name,
+                "facility_type": site.facility_type,
+                "location": site.location,
+                "active_in_hud": sid == rt.registry.active_site_id,
+                "unit_count": len(site.units),
+                "offline_units": st.get("offline_units") or [],
+                "tank_count": len(site.geo.get("tanks", [])),
+                "zone_balances": st.get("zone_balances") or {},
+                "skid_count": skids_b.get("count", 0),
+                "skid_total_assets": skids_b.get("total_assets", 0),
+                "skid_ids": skids_b.get("order") or [],
+                "skid_alarm_count": skid_alarms,
+                "ids_alert_count": len(ids_alerts),
+                "utilities": st.get("utilities") or {},
+                "ui_cards": st.get("ui_cards") or {},
+                "hydraulics_library": (st.get("hydraulics") or {}).get("library"),
+                "thermo_library": (st.get("thermo") or {}).get("library"),
+                "plume_buoyancy_mode": (st.get("plume") or {}).get("buoyancy_mode", "buoyant_flare"),
+                "mcp_endpoint": f"/sites/{sid}/mcp",
+            }
+        )
+    return {
+        "active_site_id": rt.registry.active_site_id,
+        "site_count": len(items),
+        "fleet_mcp_endpoint": "/mcp",
+        "sites": items,
+    }
+
+
+@app.get("/api/sites/{site_id}/state")
+async def get_site_state(site_id: str):
+    _touch()
+    try:
+        _, snap = await rt.get_site_snapshot(site_id)
+        return snap
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/sites/{site_id}/profile")
+async def get_site_profile(site_id: str):
+    _touch()
+    try:
+        site, snap = await rt.get_site_snapshot(site_id)
+        return site.build_profile(snap)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/sites/{site_id}/skids")
+async def get_site_skids(site_id: str):
+    _touch()
+    try:
+        site, _ = await rt.get_site_snapshot(site_id)
+        return site.list_skids()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/sites/{site_id}/skids/{unit_id}")
+async def get_site_skid_detail(site_id: str, unit_id: str):
+    _touch()
+    try:
+        site, _ = await rt.get_site_snapshot(site_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    sk = site.get_skid(unit_id)
+    if not sk:
+        raise HTTPException(status_code=404, detail=f"No Tier-2 skid '{unit_id}' in '{site_id}'. Available: {site.list_skids().get('order')}")
+    return sk
+
+
+@app.get("/api/sites/{site_id}/sensors/feeds")
+async def get_site_sensor_feeds(site_id: str):
+    _touch()
+    try:
+        _, snap = await rt.get_site_snapshot(site_id)
+        return snap["sensor_feeds"]
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/sites/{site_id}/skids/{unit_id}/controls")
+async def update_site_skid_controls(site_id: str, unit_id: str, patch: Dict[str, Any]):
+    _touch()
+    sid = site_id.strip()
+    if sid == rt.registry.active_site_id:
+        return await update_unit_skid_controls(unit_id, patch)
+    if rt.registry.get(sid) is None:
+        raise HTTPException(status_code=404, detail=f"Unknown site_id '{sid}'")
+    async with rt.lock:
+        site = await rt.registry.ensure_initialized(sid, CACHE_DIR)
+        if not site.apply_skid_controls(unit_id.strip().upper(), patch):
+            raise HTTPException(status_code=404, detail=f"No Tier-2 skid '{unit_id}' in '{sid}'")
+        site.step(10.0, 1, 0.0, None, None, None)
+    _, snap = await rt.get_site_snapshot(sid)
+    return snap
+
+
+@app.post("/api/sites/{site_id}/controls")
+async def update_site_controls(site_id: str, patch: Dict[str, Any]):
+    _touch()
+    sid = site_id.strip()
+    step_dt_s = float(patch.pop("step_dt_s", 0.0) or 0.0)
+    if sid == rt.registry.active_site_id:
+        async with rt.lock:
+            rt.site.apply_controls(patch)
+            if step_dt_s > 0.0:
+                n_sub = max(1, min(60, int(step_dt_s / rt.clock.max_substep_s) + 1))
+                await rt.execute_step(step_dt_s, n_sub=n_sub, commit=True)
+            else:
+                await rt.execute_step(0.0, commit=False)
+            payload = rt.build_state_payload()
+        if rt.ws_clients:
+            await rt._broadcast_ws(payload)
+        return payload
+    if rt.registry.get(sid) is None:
+        raise HTTPException(status_code=404, detail=f"Unknown site_id '{sid}'")
+    async with rt.lock:
+        site = await rt.registry.ensure_initialized(sid, CACHE_DIR)
+        site.apply_controls(patch)
+        n_sub = max(1, min(30, int(step_dt_s / 3600.0) + 1)) if step_dt_s > 0.0 else 1
+        site.step(max(0.0, step_dt_s), n_sub, step_dt_s, None, None, None)
+    _, snap = await rt.get_site_snapshot(sid)
+    return snap
 
 
 @app.get("/api/plant/profile")
@@ -637,6 +813,21 @@ async def _execute_agentic_tool(name: str, args: Dict[str, Any]):
         sk = (out.get("unit_skids") or {}).get(uid) or out.get("vps5_skid") or {}
         actions.append({"type": "open_skid", "unit_id": uid, "tag": None})
         return {"unit_id": uid, "skid_summary": sk.get("summary"), "alarms": sk.get("alarms")}, actions, f"updated {uid} skid ({(sk.get('summary') or {}).get('alarm_count', 0)} alarm)"
+
+    if name == "compare_sites":
+        comp = await compare_sites()
+        return comp, actions, f"compared {comp['site_count']} facilities"
+
+    if name == "switch_active_site":
+        sid = str(args.get("site_id") or "").strip()
+        out = await select_site(SiteSelectRequest(site_id=sid))
+        actions.append({"type": "switch_site", "site_id": out["active_site_id"]})
+        return {
+            "switched_to": out["active_site_id"],
+            "site_name": out["state"].get("site_name"),
+            "facility_type": out["state"].get("facility_type"),
+            "ui_cards": out["state"].get("ui_cards"),
+        }, actions, f"switched HUD to {out['active_site_id']}"
 
     return {"error": f"Unknown tool '{name}'"}, actions, "unknown tool"
 

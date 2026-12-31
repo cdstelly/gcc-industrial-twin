@@ -201,7 +201,7 @@ def test_08_bidirectional_modbus_coil_writeback():
         assert "chat-drawer" in html
 
 
-def _mcp_rpc(method: str, params: dict, session_id: str | None = None, req_id: int = 1):
+def _mcp_rpc(method: str, params: dict, session_id: str | None = None, req_id: int = 1, endpoint: str = "/mcp"):
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
@@ -210,7 +210,7 @@ def _mcp_rpc(method: str, params: dict, session_id: str | None = None, req_id: i
         headers["mcp-session-id"] = session_id
     payload = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
     req = urllib.request.Request(
-        f"{MCP}/mcp",
+        f"{MCP}{endpoint}",
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
         method="POST",
@@ -232,17 +232,16 @@ def _mcp_rpc(method: str, params: dict, session_id: str | None = None, req_id: i
 def test_09_twin_mcp_server_and_tools():
     h = get_json(f"{MCP}/health")
     assert h["status"] == "ok"
-    assert h["tool_count"] == 13, f"Expected 13 MCP tools, got {h}"
+    assert h["tool_count"] == 15, f"Expected 15 fleet MCP tools, got {h}"
+    assert h["site_tool_count"] == 13
+    assert "motiva_port_arthur" in h["site_endpoints"]
+    assert "sabine_pass_lng" in h["site_endpoints"]
     assert "get_plant_overview" in h["tools"]
-    assert "get_camera_and_sensor_feeds" in h["tools"]
-    assert "run_whatif_simulation" in h["tools"]
-    assert "get_cyber_ids_status" in h["tools"]
-    assert "run_or_contain_cyber_drill" in h["tools"]
-    assert "inspect_vps5_skid" in h["tools"]
-    assert "control_vps5_equipment" in h["tools"]
+    assert "list_and_compare_sites" in h["tools"]
+    assert "switch_active_site" in h["tools"]
 
     tools_rest = get_json(f"{MCP}/tools")
-    assert len(tools_rest["tools"]) == 13
+    assert len(tools_rest["tools"]) == 15
 
     # Real MCP Streamable HTTP JSON-RPC handshake + tools/call
     init_resp, sid = _mcp_rpc(
@@ -256,7 +255,6 @@ def test_09_twin_mcp_server_and_tools():
     )
     assert "result" in init_resp, f"MCP initialize failed: {init_resp}"
 
-    # Send notifications/initialized (best-effort; Streamable HTTP may return 202)
     notif_headers = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
@@ -274,8 +272,9 @@ def test_09_twin_mcp_server_and_tools():
 
     list_resp, sid = _mcp_rpc("tools/list", {}, session_id=sid, req_id=2)
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 13
+    assert len(tool_names) == 15
     assert "inspect_unit" in tool_names
+    assert "list_and_compare_sites" in tool_names
 
     call_resp, _ = _mcp_rpc(
         "tools/call",
@@ -334,7 +333,7 @@ def test_10_spatial_cameras_and_plant_chat():
     # 3b. Verify live agentic LM Studio tool-calling (if connected)
     chat_st = get_json(f"{BASE}/api/chat/status")
     if chat_st.get("connected") and chat_st.get("loaded_model"):
-        assert chat_st.get("agentic_tools", 0) == 14
+        assert chat_st.get("agentic_tools", 0) == 16
         c_llm = post_json(
             f"{BASE}/api/chat",
             {"question": "Use the inspect_tank tool to inspect tank 42 and state its zone, fill %, and hydrostatic PSI.", "use_llm": True},
@@ -348,7 +347,7 @@ def test_10_spatial_cameras_and_plant_chat():
 
     # 4. Verify web-ui nginx proxy to twin-mcp
     proxy_mcp = get_json(f"{UI}/mcp-api/health")
-    assert proxy_mcp["status"] == "ok" and proxy_mcp["tool_count"] == 13
+    assert proxy_mcp["status"] == "ok" and proxy_mcp["tool_count"] == 15
 
     # Leave clock running cleanly at 60x
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
@@ -593,6 +592,84 @@ def test_15_sabine_pass_lng_site_switch_physics_skids_and_ids():
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
 
 
+def test_16_per_site_mcp_endpoints_and_cross_site_comparison():
+    # Ensure Motiva is currently active in the HUD
+    post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"}, timeout=30)
+
+    # 1. Verify /api/sites/compare returns BOTH sites without changing active_site_id
+    comp = get_json(f"{BASE}/api/sites/compare")
+    assert comp["active_site_id"] == "motiva_port_arthur"
+    assert comp["site_count"] >= 2
+    by_id = {s["site_id"]: s for s in comp["sites"]}
+    assert by_id["motiva_port_arthur"]["skid_total_assets"] == 44
+    assert by_id["sabine_pass_lng"]["skid_total_assets"] == 30
+
+    # 2. Verify twin-mcp /sites discovery endpoint
+    mcp_sites = get_json(f"{MCP}/sites")
+    assert mcp_sites["fleet_mcp"]["endpoint"] == "/mcp"
+    eps = {s["site_id"]: s["endpoint"] for s in mcp_sites["site_mcps"]}
+    assert eps["motiva_port_arthur"] == "/sites/motiva_port_arthur/mcp"
+    assert eps["sabine_pass_lng"] == "/sites/sabine_pass_lng/mcp"
+
+    # 3. Call site-scoped Sabine Pass LNG MCP endpoint while Motiva stays active in HUD!
+    init_sp, sid_sp = _mcp_rpc(
+        "initialize",
+        {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "sp-verify", "version": "1.0"}},
+        req_id=10,
+        endpoint="/sites/sabine_pass_lng/mcp",
+    )
+    assert "result" in init_sp
+    sp_notif = urllib.request.Request(
+        f"{MCP}/sites/sabine_pass_lng/mcp",
+        data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "mcp-session-id": sid_sp},
+        method="POST",
+    )
+    with urllib.request.urlopen(sp_notif, timeout=10):
+        pass
+    sp_call, _ = _mcp_rpc(
+        "tools/call",
+        {"name": "get_plant_overview", "arguments": {}},
+        session_id=sid_sp,
+        req_id=11,
+        endpoint="/sites/sabine_pass_lng/mcp",
+    )
+    sp_overview = json.loads(sp_call["result"]["content"][0]["text"])
+    assert sp_overview["site_id"] == "sabine_pass_lng"
+    assert sp_overview["thermo"]["t_sat_c"] < -155.0
+
+    # Confirm active HUD site was NOT disturbed by the Sabine Pass site-scoped MCP query!
+    sites_after = get_json(f"{BASE}/api/sites")
+    assert sites_after["active_site_id"] == "motiva_port_arthur"
+
+    # 4. Call fleet cross-site comparison tool (`list_and_compare_sites`) on `/mcp`
+    init_fl, sid_fl = _mcp_rpc(
+        "initialize",
+        {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "fleet-verify", "version": "1.0"}},
+        req_id=20,
+        endpoint="/mcp",
+    )
+    assert "result" in init_fl
+    fl_notif = urllib.request.Request(
+        f"{MCP}/mcp",
+        data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "mcp-session-id": sid_fl},
+        method="POST",
+    )
+    with urllib.request.urlopen(fl_notif, timeout=10):
+        pass
+    fl_call, _ = _mcp_rpc(
+        "tools/call",
+        {"name": "list_and_compare_sites", "arguments": {}},
+        session_id=sid_fl,
+        req_id=21,
+        endpoint="/mcp",
+    )
+    fl_comp = json.loads(fl_call["result"]["content"][0]["text"])
+    assert fl_comp["site_count"] >= 2
+    assert {s["site_id"] for s in fl_comp["sites"]} >= {"motiva_port_arthur", "sabine_pass_lng"}
+
+
 if __name__ == "__main__":
     tests = [
         test_01_health_and_solvers,
@@ -610,6 +687,7 @@ if __name__ == "__main__":
         test_13_multi_skid_fccu_dcu_hcu_physics_and_ids,
         test_14_site_pack_registry_and_schema,
         test_15_sabine_pass_lng_site_switch_physics_skids_and_ids,
+        test_16_per_site_mcp_endpoints_and_cross_site_comparison,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)

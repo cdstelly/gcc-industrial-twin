@@ -1527,6 +1527,11 @@ function wireUI() {
         if (act.type === "open_skid") openSkidModal(act.unit_id || "VPS-5", act.tag || null);
         if (act.type === "focus_unit") { state.selectedUnit = act.unit_id; state.selectedTank = null; renderInspector(); }
         if (act.type === "focus_tank") { state.selectedTank = act.tank_index; state.selectedUnit = null; renderInspector(); }
+        if (act.type === "switch_site" && act.site_id) {
+          const sel = document.getElementById("site-selector");
+          if (sel) sel.value = act.site_id;
+          switchSite(act.site_id);
+        }
       }
     } catch (err) {
       thinkingEl.remove();
