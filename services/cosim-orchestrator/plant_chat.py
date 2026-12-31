@@ -213,11 +213,12 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "inspect_vps5_skid",
-            "description": "Inspect the Tier-2 VPS-5 Mega-CDU 14-asset Equipment Skid (pumps P-101A/B, SIS ESDV XV-101, ISA-75.01 valves FV-101/FV-105/PV-102/FV-301, ht shell-and-tube preheat exchangers E-101/E-102/E-104, fired heater H-101 FMU, column C-101, relief valve PSV-101, and wet-gas compressor K-101 surge map).",
+            "description": "Inspect any Tier-2 Unit Equipment Skid (`VPS-5` Mega-CDU 14 assets, `FCCU-3` Cat Cracker 10 assets, `DCU-2` Delayed Coker 10 assets, or `HCU-2` 149-bar Hydrocracker 10 assets; defaults to `VPS-5`).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "tag": {"type": "string", "description": "Optional specific equipment tag (e.g. 'K-101', 'E-102', 'PSV-101', 'FV-101'). Omit for all 14 assets."}
+                    "unit_id": {"type": "string", "description": "Skid unit ID: 'VPS-5', 'FCCU-3', 'DCU-2', or 'HCU-2' (default 'VPS-5')."},
+                    "tag": {"type": "string", "description": "Optional specific equipment tag (e.g. 'K-101', 'REG-301', 'D-201A', 'R-401', 'PSV-101')."}
                 },
                 "required": [],
             },
@@ -227,19 +228,24 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "control_vps5_equipment",
-            "description": "Adjust individual VPS-5 Equipment Skid valves, pumps, exchanger fouling, or compressor anti-surge loop (e.g. return FV-301 to AUTO, open PV-102, trip/open XV-101, foul E-102, or reset the skid).",
+            "description": "Adjust individual equipment controls on any Tier-2 skid (`VPS-5`, `FCCU-3`, `DCU-2`, or `HCU-2`), e.g. valves, exchanger fouling, quench/blowdown, or reset.",
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "unit_id": {"type": "string", "description": "'VPS-5', 'FCCU-3', 'DCU-2', or 'HCU-2' (default 'VPS-5')."},
                     "fv101_pos_pct": {"type": "number"},
                     "xv101_open": {"type": "boolean"},
                     "e102_fouling_rf": {"type": "number"},
-                    "fv105_auto": {"type": "boolean"},
-                    "fv105_pos_pct": {"type": "number"},
                     "pv102_pos_pct": {"type": "number"},
                     "fv301_auto": {"type": "boolean"},
                     "fv301_pos_pct": {"type": "number"},
                     "k101_discharge_throttle_pct": {"type": "number"},
+                    "sv301_pos_pct": {"type": "number"},
+                    "k301_air_pct": {"type": "number"},
+                    "tv401_auto": {"type": "boolean"},
+                    "tv401_pos_pct": {"type": "number"},
+                    "bdv401_open": {"type": "boolean"},
+                    "antifoam_enabled": {"type": "boolean"},
                     "reset": {"type": "boolean"},
                 },
                 "required": [],

@@ -10,7 +10,9 @@ const state = {
   activeFeedId: null,
   selectedTank: null,
   selectedUnit: null,
+  activeSkidUnit: "VPS-5",
   selectedSkidTag: "K-101",
+  renderedControlsSkid: null,
 };
 
 let scene, camera, renderer, controls, raycaster, mouse;
@@ -23,6 +25,7 @@ let camGroup = null;
 let camBeacons = {};
 let clickableCams = [];
 let unitMeshes = {};
+let skidHalos = {};
 let clickableUnits = [];
 let camAnimFrame = 0;
 
@@ -191,7 +194,8 @@ function buildSceneFromProfile(profile) {
   camGroup = new THREE.Group();
   scene.add(camGroup);
 
-  // 22 Process Units
+  // 22 Process Units + glowing ground ring halos on units with Tier-2 Equipment Skids
+  const skidUnitIds = new Set(["VPS-5", "FCCU-3", "DCU-2", "HCU-2"]);
   for (const u of profile.units || []) {
     const [sx, sz] = u.scene_xy;
     const r = Math.max(0.8, (u.real_diam_m * 0.5) / (mpu * 1.4));
@@ -203,6 +207,17 @@ function buildSceneFromProfile(profile) {
     scene.add(mesh);
     unitMeshes[u.id] = mesh;
     clickableUnits.push(mesh);
+
+    if (skidUnitIds.has(u.id)) {
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(r * 1.25, r * 1.62, 32),
+        new THREE.MeshBasicMaterial({ color: 0x22d3ee, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.set(sx, 0.14, sz);
+      scene.add(ring);
+      skidHalos[u.id] = ring;
+    }
   }
 
   // 3D NVIDIA Warp Volumetric Plume (InstancedMesh pool up to 400 voxels)
@@ -404,7 +419,7 @@ function renderCyberLab(cyber) {
         const cls = a.severity === "CRITICAL" ? "sev-critical" : a.severity === "HIGH" ? "sev-high" : "sev-warn";
         return `<div class="ids-alert-card">
           <div class="ids-alert-head">
-            <span class="sev-pill ${cls}">${a.severity} · ${a.mitre_ics}</span>
+            <span class="sev-pill ${cls}">${a.id} · ${a.severity} · ${a.mitre_ics}</span>
             <button class="btn-subtle btn-xs" data-cue-feed="${a.cue_feed || "CAM-FLARE-IR"}">📷 ${a.cue_feed || "Cam"}</button>
           </div>
           <div class="ids-alert-title">${a.title}</div>
@@ -621,95 +636,143 @@ function updatePlume3D(plume) {
   if (instPlume.instanceColor) instPlume.instanceColor.needsUpdate = true;
 }
 
-function openSkidModal(tag = null) {
+function openSkidModal(unitId = null, tag = null) {
+  if (unitId) state.activeSkidUnit = unitId;
+  const skids = state.live?.unit_skids || {};
+  const sk = skids[state.activeSkidUnit] || state.live?.vps5_skid;
   if (tag) state.selectedSkidTag = tag;
+  else if (sk && !(sk.equipment_by_tag || {})[state.selectedSkidTag]) {
+    state.selectedSkidTag = sk.alarms?.[0]?.tag || sk.default_tag || sk.equipment?.[0]?.tag || "K-101";
+  }
   const el = document.getElementById("skid-modal");
   if (!el) return;
   el.style.display = "block";
   layoutFloatingModals();
-  renderSkidModal(state.live?.vps5_skid);
+  renderSkidModal(skids);
 }
 
-function renderSkidModal(skid) {
-  const modal = document.getElementById("skid-modal");
-  if (!modal || modal.style.display === "none" || !skid) return;
-  const byTag = skid.equipment_by_tag || {};
-  const sum = skid.summary || {};
+async function sendActiveSkidPatch(patch) {
+  const uid = state.activeSkidUnit || "VPS-5";
+  const st = await postJson(`/api/skids/${encodeURIComponent(uid)}/controls`, patch, `skid_${uid}`);
+  renderTelemetry(st);
+}
 
-  if (!byTag[state.selectedSkidTag]) {
-    state.selectedSkidTag = (skid.alarms?.[0]?.tag) || "K-101";
+function renderSkidModal(unitSkids) {
+  const skids = unitSkids || state.live?.unit_skids || {};
+  const order = ["VPS-5", "FCCU-3", "DCU-2", "HCU-2"].filter((id) => Boolean(skids[id]));
+
+  // Sync topbar `⚙ Skids` alarm count + 3D ground ring halo colors even when modal is closed
+  let totalAlarms = 0;
+  for (const uid of order) {
+    const cnt = Number(skids[uid]?.summary?.alarm_count || 0);
+    totalAlarms += cnt;
+    const halo = skidHalos[uid];
+    if (halo) halo.material.color.setHex(cnt > 0 ? 0xef4444 : 0x22d3ee);
+  }
+  const topBtn = document.getElementById("btn-toggle-skid");
+  if (topBtn) {
+    topBtn.textContent = totalAlarms > 0 ? `⚙ Skids (${totalAlarms})` : "⚙ Skids";
+    topBtn.classList.toggle("has-alarm", totalAlarms > 0);
   }
 
+  const modal = document.getElementById("skid-modal");
+  if (!modal || modal.style.display === "none") return;
+  const skid = skids[state.activeSkidUnit] || skids["VPS-5"] || state.live?.vps5_skid;
+  if (!skid) return;
+  const byTag = skid.equipment_by_tag || {};
+
+  if (!byTag[state.selectedSkidTag]) {
+    state.selectedSkidTag = skid.alarms?.[0]?.tag || skid.default_tag || skid.equipment?.[0]?.tag;
+  }
+
+  // Header & switcher pills
+  const titleEl = document.getElementById("skid-modal-title");
+  if (titleEl) titleEl.textContent = skid.skid_name || `${skid.unit_id} Equipment Skid`;
+  const subEl = document.getElementById("skid-lib-sub");
+  if (subEl) {
+    const libs = Object.values(skid.libraries || {}).join(" · ");
+    subEl.textContent = `${libs} · OpenUSD /${skid.unit_id.replace("-", "_")}/Equipment/*`;
+  }
+
+  const swEl = document.getElementById("skid-switcher");
+  if (swEl) {
+    swEl.innerHTML = order.map((uid) => {
+      const sk = skids[uid];
+      const ac = Number(sk?.summary?.alarm_count || 0);
+      const cls = `${uid === state.activeSkidUnit ? "active" : ""} ${ac > 0 ? "has-alarm" : ""}`.trim();
+      return `<button class="${cls}" data-skid-unit="${uid}">${sk.short_name || uid}${ac > 0 ? ` 🔴${ac}` : ""}</button>`;
+    }).join("");
+    swEl.querySelectorAll("button[data-skid-unit]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.activeSkidUnit = b.dataset.skidUnit;
+        state.selectedSkidTag = null;
+        state.renderedControlsSkid = null;
+        renderSkidModal(state.live?.unit_skids);
+      });
+    });
+  }
+
+  // Data-driven quick-fault buttons in header
+  const faultEl = document.getElementById("skid-fault-btns");
+  if (faultEl && faultEl.dataset.unit !== state.activeSkidUnit) {
+    faultEl.dataset.unit = state.activeSkidUnit;
+    faultEl.innerHTML = (skid.quick_faults || []).map((qf, idx) =>
+      `<button class="btn-subtle btn-xs nowrap" data-qf-idx="${idx}" title="${qf.title || ""}">${qf.label}</button>`
+    ).join("");
+    faultEl.querySelectorAll("button[data-qf-idx]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const qf = (skid.quick_faults || [])[Number(b.dataset.qfIdx)];
+        if (!qf) return;
+        if (qf.scenario_id) triggerCyberDrillGlobal(qf.scenario_id);
+        else if (qf.patch) sendActiveSkidPatch(qf.patch).catch(() => {});
+      });
+    });
+  }
+
+  // Data-driven SVG P&ID Renderer
+  const layout = skid.pid_layout || { viewBox: "0 0 680 238", pipes: [], labels: [], nodes: [] };
   const nodeColor = (tag) => {
     const e = byTag[tag];
     if (!e) return { stroke: "#475569", fill: "#0f172a", txt: "#94a3b8" };
-    if (e.alarm) return { stroke: "#ef4444", fill: "rgba(127,29,29,0.72)", txt: "#fecaca" };
-    if (e.status === "STOP" || e.status === "CLOSED" || e.status === "STANDBY" || e.status === "COOLDOWN") {
+    if (e.alarm) return { stroke: "#ef4444", fill: "rgba(127,29,29,0.75)", txt: "#fecaca" };
+    if (["STOP", "CLOSED", "STANDBY", "COOLDOWN", "HOLD", "IDLE"].includes(e.status)) {
       return { stroke: "#64748b", fill: "rgba(30,41,59,0.85)", txt: "#cbd5e1" };
     }
     return { stroke: "#22d3ee", fill: "rgba(15,23,42,0.92)", txt: "#e2e8f0" };
   };
 
-  const psvLifted = Boolean(sum.psv_lifted);
-  const k101Surge = Boolean(sum.k101_in_surge);
-
-  const boxNode = (tag, x, y, w, h, sub) => {
-    const c = nodeColor(tag);
-    const sel = state.selectedSkidTag === tag;
-    const e = byTag[tag] || {};
-    const maxChars = Math.max(10, Math.floor((w - 8) / 4.8));
+  const pipesSvg = (layout.pipes || []).map((p) =>
+    `<path d="${p.d}" stroke="${p.color || "#38bdf8"}" stroke-width="${p.width || 2}"${p.dashed ? ` stroke-dasharray="${p.dashed}"` : ""} />`
+  ).join("");
+  const labelsSvg = (layout.labels || []).map((l) =>
+    `<text x="${l.x}" y="${l.y}" fill="${l.color || "#64748b"}" font-size="${l.bold ? 9 : 8}"${l.bold ? ' font-weight="700"' : ""} font-family="ui-monospace,Menlo,monospace">${l.text}</text>`
+  ).join("");
+  const nodesSvg = (layout.nodes || []).map((n) => {
+    const c = nodeColor(n.tag);
+    const sel = state.selectedSkidTag === n.tag;
+    const e = byTag[n.tag] || {};
+    const maxChars = Math.max(10, Math.floor((n.w - 6) / 4.6));
     const primTxt = String(e.primary || "").slice(0, maxChars);
-    return `<g class="pid-node" data-skid-tag="${tag}">
-      <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6" fill="${c.fill}" stroke="${sel ? "#f8fafc" : c.stroke}" stroke-width="${sel ? 2.4 : 1.5}" />
-      <text x="${x + w / 2}" y="${y + 13}" text-anchor="middle" fill="${c.txt}" font-size="9.5" font-weight="700" font-family="ui-monospace,Menlo,monospace">${tag}</text>
-      <text x="${x + w / 2}" y="${y + 24}" text-anchor="middle" fill="#94a3b8" font-size="7.4" font-family="ui-monospace,Menlo,monospace">${sub || e.status || ""}</text>
-      <text x="${x + w / 2}" y="${y + h - 5}" text-anchor="middle" fill="${e.alarm ? "#fca5a5" : "#7dd3fc"}" font-size="7.2" font-family="ui-monospace,Menlo,monospace">${primTxt}</text>
+    return `<g class="pid-node" data-skid-tag="${n.tag}">
+      <rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="6" fill="${c.fill}" stroke="${sel ? "#f8fafc" : c.stroke}" stroke-width="${sel ? 2.4 : 1.5}" />
+      <text x="${n.x + n.w / 2}" y="${n.y + 13}" text-anchor="middle" fill="${c.txt}" font-size="9.5" font-weight="700" font-family="ui-monospace,Menlo,monospace">${n.tag}</text>
+      <text x="${n.x + n.w / 2}" y="${n.y + 24}" text-anchor="middle" fill="#94a3b8" font-size="7.4" font-family="ui-monospace,Menlo,monospace">${n.sub || e.status || ""}</text>
+      <text x="${n.x + n.w / 2}" y="${n.y + n.h - 5}" text-anchor="middle" fill="${e.alarm ? "#fca5a5" : "#7dd3fc"}" font-size="7.2" font-family="ui-monospace,Menlo,monospace">${primTxt}</text>
     </g>`;
-  };
-
-  const svg = `<svg viewBox="0 0 680 238" xmlns="http://www.w3.org/2000/svg">
-    <g fill="none" stroke-width="2" stroke-linecap="round">
-      <path d="M 88 144 L 106 144 M 88 194 L 98 194 L 98 144" stroke="#38bdf8" />
-      <path d="M 176 144 L 192 144 M 272 144 L 288 144 M 368 144 L 384 144" stroke="#f59e0b" />
-      <path d="M 466 144 L 482 144 M 566 144 L 582 144" stroke="#f97316" />
-      <path d="M 524 190 L 524 170" stroke="#fbbf24" stroke-dasharray="3 2" />
-      <path d="M 626 112 L 626 92 L 368 92 L 368 62" stroke="#22d3ee" />
-      <path d="M 412 40 L 434 40 M 516 40 L 538 40" stroke="#22d3ee" />
-      <path d="M 604 18 L 604 6 L 475 6 L 475 18" stroke="${k101Surge ? "#ef4444" : "#10b981"}" stroke-width="${k101Surge ? 2.5 : 1.7}" stroke-dasharray="4 2" />
-      <path d="M 626 92 L 244 92 L 244 62" stroke="${psvLifted ? "#ef4444" : "#64748b"}" stroke-width="${psvLifted ? 2.8 : 1.5}" stroke-dasharray="${psvLifted ? "5 2" : "2 3"}" />
-      <path d="M 192 40 L 118 40" stroke="${psvLifted ? "#ef4444" : "#475569"}" stroke-width="${psvLifted ? 2.8 : 1.5}" />
-    </g>
-    <text x="10" y="43" fill="${psvLifted ? "#fca5a5" : "#64748b"}" font-size="9" font-weight="700" font-family="ui-monospace,Menlo,monospace">${psvLifted ? "🔥 FL-MAIN RELIEVING!" : "→ FL-MAIN Flare"}</text>
-    <text x="10" y="114" fill="#64748b" font-size="8" font-family="ui-monospace,Menlo,monospace">North Crude Feed</text>
-
-    ${boxNode("P-101A", 8, 122, 80, 44, "Pump A")}
-    ${boxNode("P-101B", 8, 174, 80, 42, "Pump B")}
-    ${boxNode("XV-101", 106, 122, 70, 44, "SIS ESDV")}
-    ${boxNode("FV-101", 192, 122, 80, 44, "ISA-75 Cv")}
-    ${boxNode("E-101", 288, 122, 80, 44, "Cold HX")}
-    ${boxNode("E-102", 384, 122, 82, 44, "Hot HX")}
-    ${boxNode("H-101", 482, 120, 84, 48, "FMU Heater")}
-    ${boxNode("FV-105", 480, 186, 88, 42, "Fuel Gas")}
-    ${boxNode("C-101", 582, 112, 90, 66, "Crude Tower")}
-
-    ${boxNode("PSV-101", 192, 18, 104, 44, "Relief 3.4b")}
-    ${boxNode("E-104", 324, 18, 88, 44, "Condenser")}
-    ${boxNode("PV-102", 434, 18, 82, 44, "Ovhd Press")}
-    ${boxNode("K-101", 538, 18, 134, 44, "Wet Gas Comp")}
-    ${boxNode("FV-301", 428, 68, 94, 40, "Anti-Surge")}
-  </svg>`;
+  }).join("");
 
   const wrap = document.getElementById("skid-pid-wrap");
   if (wrap) {
-    wrap.innerHTML = svg;
+    wrap.innerHTML = `<svg viewBox="${layout.viewBox}" xmlns="http://www.w3.org/2000/svg"><g fill="none" stroke-linecap="round">${pipesSvg}</g>${labelsSvg}${nodesSvg}</svg>`;
     wrap.querySelectorAll(".pid-node").forEach((g) => {
       g.addEventListener("click", () => {
         state.selectedSkidTag = g.dataset.skidTag;
-        renderSkidModal(state.live?.vps5_skid);
+        renderSkidModal(state.live?.unit_skids);
       });
     });
   }
 
+  // Selected equipment inspector
   const eq = byTag[state.selectedSkidTag];
   if (eq) {
     document.getElementById("skid-sel-title").textContent = `${eq.tag} — ${eq.name} (${eq.dexpi_class})`;
@@ -725,26 +788,71 @@ function renderSkidModal(skid) {
       `<div class="sd-grid">${mRows}</div>`;
   }
 
+  // Dynamic Controls Panel (rebuild DOM only when active skid changes; sync values on every tick!)
+  const ctrlPanel = document.getElementById("skid-controls-panel");
+  const schema = skid.controls_schema || [];
   const ctrl = skid.controls || {};
-  const syncSliderVal = (id, val) => {
-    const sl = document.getElementById(id);
-    if (sl && document.activeElement !== sl && val != null) sl.value = String(val);
-  };
-  syncSliderVal("sk-sl-fv101", Math.round(ctrl.fv101_pos_pct ?? 74));
-  syncSliderVal("sk-sl-e102", Number(ctrl.e102_fouling_rf ?? 0.00035));
-  syncSliderVal("sk-sl-pv102", Math.round(ctrl.pv102_pos_pct ?? 62));
-  syncSliderVal("sk-sl-fv301", Math.round(ctrl.fv301_pos_pct ?? 28));
-  syncSliderVal("sk-sl-k101", Math.round(ctrl.k101_discharge_throttle_pct ?? 100));
-  document.getElementById("sk-lbl-fv101").textContent = `${Math.round(ctrl.fv101_pos_pct ?? 74)}%`;
-  document.getElementById("sk-lbl-e102").textContent = Number(ctrl.e102_fouling_rf ?? 0.00035).toFixed(5);
-  document.getElementById("sk-lbl-pv102").textContent = `${Math.round(ctrl.pv102_pos_pct ?? 62)}%`;
-  document.getElementById("sk-lbl-fv301").textContent = ctrl.fv301_auto ? `AUTO (${Math.round(ctrl.fv301_pos_pct ?? 28)}%)` : `MAN ${Math.round(ctrl.fv301_pos_pct ?? 0)}%`;
-  document.getElementById("sk-lbl-k101").textContent = `${Math.round(ctrl.k101_discharge_throttle_pct ?? 100)}%`;
-  const xvBtn = document.getElementById("btn-sk-xv101");
-  if (xvBtn) xvBtn.textContent = ctrl.xv101_open ? "XV-101: OPEN" : "XV-101: TRIPPED";
-  const autoBtn = document.getElementById("btn-sk-fv301-auto");
-  if (autoBtn) autoBtn.textContent = ctrl.fv301_auto ? "FV-301: AUTO" : "FV-301: MANUAL";
+  if (ctrlPanel && state.renderedControlsSkid !== state.activeSkidUnit) {
+    state.renderedControlsSkid = state.activeSkidUnit;
+    const ranges = schema.filter((c) => c.type === "range");
+    const buttons = schema.filter((c) => c.type === "toggle" || c.type === "action");
+    ctrlPanel.innerHTML =
+      ranges.map((c) => `
+        <label class="sk-ctrl">
+          <span>${c.label}</span><strong data-sk-lbl="${c.key}"></strong>
+          <input data-sk-sl="${c.key}" type="range" min="${c.min}" max="${c.max}" step="${c.step}" value="${ctrl[c.key] ?? c.min}" />
+        </label>
+      `).join("") +
+      (buttons.length
+        ? `<div class="sk-btn-row">${buttons.map((b) => `<button class="btn-subtle btn-xs" data-sk-btn="${b.key}" data-sk-type="${b.type}"></button>`).join("")}</div>`
+        : "");
+
+    ctrlPanel.querySelectorAll("input[data-sk-sl]").forEach((inp) => {
+      inp.addEventListener("change", (e) => {
+        sendActiveSkidPatch({ [inp.dataset.skSl]: Number(e.target.value) }).catch(() => {});
+      });
+    });
+    ctrlPanel.querySelectorAll("button[data-sk-btn]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.skBtn;
+        const type = btn.dataset.skType;
+        if (type === "action") {
+          sendActiveSkidPatch({ [key]: true }).catch(() => {});
+        } else {
+          const curVal = Boolean((state.live?.unit_skids?.[state.activeSkidUnit]?.controls || {})[key]);
+          sendActiveSkidPatch({ [key]: !curVal }).catch(() => {});
+        }
+      });
+    });
+  }
+
+  // Sync live labels & slider thumbs
+  if (ctrlPanel) {
+    for (const c of schema) {
+      if (c.type === "range") {
+        const val = ctrl[c.key];
+        const sl = ctrlPanel.querySelector(`input[data-sk-sl="${c.key}"]`);
+        if (sl && document.activeElement !== sl && val != null) sl.value = String(val);
+        const lbl = ctrlPanel.querySelector(`strong[data-sk-lbl="${c.key}"]`);
+        if (lbl && val != null) {
+          lbl.textContent = c.step < 0.01 ? Number(val).toFixed(5) : `${Math.round(Number(val))}${c.unit || ""}`;
+        }
+      } else if (c.type === "toggle") {
+        const btn = ctrlPanel.querySelector(`button[data-sk-btn="${c.key}"]`);
+        const on = Boolean(ctrl[c.key]);
+        if (btn) {
+          btn.textContent = `${c.label.split(" ")[0]}: ${on ? c.on_label : c.off_label}`;
+          btn.className = `${on ? "btn-accent" : "btn-subtle"} btn-xs`;
+        }
+      } else if (c.type === "action") {
+        const btn = ctrlPanel.querySelector(`button[data-sk-btn="${c.key}"]`);
+        if (btn) btn.textContent = c.btn_label || c.label;
+      }
+    }
+  }
 }
+
+let triggerCyberDrillGlobal = () => {};
 
 function renderInspector() {
   const card = document.getElementById("inspector-card");
@@ -758,8 +866,9 @@ function renderInspector() {
     if (!u || !st) return;
     card.style.display = "block";
     title.textContent = `Unit: ${u.id} — ${u.name}`;
-    const skidBtn = u.id === "VPS-5"
-      ? `<div style="grid-column:1/-1;margin-top:4px;"><button id="btn-insp-open-skid" class="btn-accent btn-xs">⚙ Open VPS-5 Equipment Skid P&ID (14 Assets)</button></div>`
+    const unitSkid = (state.live.unit_skids || {})[u.id];
+    const skidBtn = unitSkid
+      ? `<div style="grid-column:1/-1;margin-top:4px;"><button id="btn-insp-open-skid" class="btn-accent btn-xs">⚙ Open ${u.id} Equipment Skid P&ID (${unitSkid.summary?.asset_count || 10} Assets)</button></div>`
       : "";
     body.innerHTML = `
       <div>Status: <strong>${st.status}</strong> (${u.category})</div>
@@ -768,7 +877,7 @@ function renderInspector() {
       <div>Thermal Mass: <strong>${u.thermal_mass_mj_k} MJ/K</strong> · Power: <strong>${u.electrical_mw} MW</strong></div>
       ${skidBtn}
     `;
-    document.getElementById("btn-insp-open-skid")?.addEventListener("click", () => openSkidModal());
+    document.getElementById("btn-insp-open-skid")?.addEventListener("click", () => openSkidModal(u.id));
   } else if (state.selectedTank !== null) {
     const idx = state.selectedTank;
     const t = state.profile.geospatial?.tanks?.[idx];
@@ -852,7 +961,7 @@ function renderTelemetry(st) {
   renderTrendChart(st.history);
   syncCameraBeacons(st.sensor_feeds);
   renderCyberLab(st.cyber_lab);
-  renderSkidModal(st.vps5_skid);
+  renderSkidModal(st.unit_skids);
   updatePlume3D(pl);
   renderInspector();
 }
@@ -1253,7 +1362,7 @@ function wireUI() {
       }
       for (const act of res.actions || []) {
         if (act.type === "open_camera") openCameraModal(act.feed_id);
-        if (act.type === "open_skid") openSkidModal(act.tag || null);
+        if (act.type === "open_skid") openSkidModal(act.unit_id || "VPS-5", act.tag || null);
         if (act.type === "focus_unit") { state.selectedUnit = act.unit_id; state.selectedTank = null; renderInspector(); }
         if (act.type === "focus_tank") { state.selectedTank = act.tank_index; state.selectedUnit = null; renderInspector(); }
       }
@@ -1290,6 +1399,7 @@ function wireUI() {
       if (note) note.textContent = `Drill error: ${err}`;
     }
   };
+  triggerCyberDrillGlobal = triggerCyberDrill;
   const containCyberDrill = async () => {
     const note = document.getElementById("cyber-active-note");
     if (note) note.textContent = "Containing attack & restoring plant…";
@@ -1322,7 +1432,7 @@ function wireUI() {
     openCameraModal(cue);
   });
 
-  // Tier-2 VPS-5 Equipment Skid P&ID modal controls
+  // Tier-2 Unified Multi-Unit Equipment Skid P&ID modal controls
   document.getElementById("btn-toggle-skid")?.addEventListener("click", () => {
     const el = document.getElementById("skid-modal");
     if (!el) return;
@@ -1333,36 +1443,8 @@ function wireUI() {
     document.getElementById("skid-modal").style.display = "none";
     layoutFloatingModals();
   });
-  const sendSkidPatch = async (patch) => {
-    const st = await postJson("/api/skid/vps5/controls", patch, "skid");
-    renderTelemetry(st);
-  };
-  const bindSkidSlider = (id, key) => {
-    document.getElementById(id)?.addEventListener("change", (e) => {
-      sendSkidPatch({ [key]: Number(e.target.value) }).catch(() => {});
-    });
-  };
-  bindSkidSlider("sk-sl-fv101", "fv101_pos_pct");
-  bindSkidSlider("sk-sl-e102", "e102_fouling_rf");
-  bindSkidSlider("sk-sl-pv102", "pv102_pos_pct");
-  bindSkidSlider("sk-sl-fv301", "fv301_pos_pct");
-  bindSkidSlider("sk-sl-k101", "k101_discharge_throttle_pct");
-  document.getElementById("btn-sk-xv101")?.addEventListener("click", () => {
-    const cur = Boolean(state.live?.vps5_skid?.controls?.xv101_open ?? true);
-    sendSkidPatch({ xv101_open: !cur }).catch(() => {});
-  });
-  document.getElementById("btn-sk-fv301-auto")?.addEventListener("click", () => {
-    const cur = Boolean(state.live?.vps5_skid?.controls?.fv301_auto ?? true);
-    sendSkidPatch({ fv301_auto: !cur }).catch(() => {});
-  });
   document.getElementById("btn-skid-reset")?.addEventListener("click", () => {
-    sendSkidPatch({ reset: true }).catch(() => {});
-  });
-  document.getElementById("btn-skid-surge")?.addEventListener("click", () => {
-    triggerCyberDrill("k101_surge_attack");
-  });
-  document.getElementById("btn-skid-psv")?.addEventListener("click", () => {
-    triggerCyberDrill("psv_overpressure");
+    sendActiveSkidPatch({ reset: true }).catch(() => {});
   });
 
   document.getElementById("btn-toggle-plume").addEventListener("click", (e) => {

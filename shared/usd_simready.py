@@ -121,9 +121,11 @@ def build_simready_usda(
         )
         if rels:
             lines.append(f"            rel simready:outlets = [{', '.join(rels)}]")
-        # Tier-2 Equipment Skid Child Prims (OpenUSD hierarchical assembly under VPS_5)
-        if u["id"] == "VPS-5" and (live_state or {}).get("vps5_skid"):
-            skid_eq = ((live_state or {}).get("vps5_skid") or {}).get("equipment") or []
+        # Tier-2 Equipment Skid Child Prims (OpenUSD hierarchical assembly under any unit with a skid)
+        unit_skids_map = (live_state or {}).get("unit_skids") or {}
+        skid_obj = unit_skids_map.get(u["id"]) or ((live_state or {}).get("vps5_skid") if u["id"] == "VPS-5" else None)
+        if skid_obj:
+            skid_eq = skid_obj.get("equipment") or []
             if skid_eq:
                 lines.append('            def Scope "Equipment"')
                 lines.append("            {")

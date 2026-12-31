@@ -551,6 +551,48 @@ async def run_gateway():
                                 }
                             )
 
+                        # Additional Tier-2 Skids (FCCU-3, DCU-2, HCU-2) Physics-Residual IDS Alerts
+                        all_skids = st.get("unit_skids") or {}
+                        fcc_sum = (all_skids.get("FCCU-3") or {}).get("summary") or {}
+                        if fcc_sum.get("afterburn_alarm"):
+                            alerts.append(
+                                {
+                                    "id": "IDS-FCC-008",
+                                    "severity": "CRITICAL",
+                                    "mitre_ics": "T0836",
+                                    "title": f"FCCU-3 REG-301 Regenerator Afterburn ({fcc_sum.get('regen_temp_f')}°F)",
+                                    "detail": "Excess main air blower flow / low catalyst slide valve opening drove regenerator bed past 1,375°F metallurgy limit.",
+                                    "cue_feed": "CAM-FLARE-IR",
+                                    "recommended_action": "Reduce K-301 Main Air Blower flow and open SV-301 catalyst slide valve to restore heat balance.",
+                                }
+                            )
+                        hcu_sum = (all_skids.get("HCU-2") or {}).get("summary") or {}
+                        if hcu_sum.get("rx_runaway"):
+                            alerts.append(
+                                {
+                                    "id": "IDS-HCU-009",
+                                    "severity": "CRITICAL",
+                                    "mitre_ics": "T0831",
+                                    "title": f"HCU-2 R-401 Exothermic Reactor Runaway ({hcu_sum.get('rx_temp_f')}°F @ {hcu_sum.get('rx_press_bar')} bar)",
+                                    "detail": "H2 quench valve TV-401 pinned closed while high-pressure hydrocracking continues; bed temperature exceeded 825°F runaway threshold.",
+                                    "cue_feed": "CAM-FLARE-IR",
+                                    "recommended_action": "Immediately open TV-401 H2 quench (AUTO) or actuate SIS BDV-401 emergency depressurizing blowdown to FL-MAIN.",
+                                }
+                            )
+                        dcu_sum = (all_skids.get("DCU-2") or {}).get("summary") or {}
+                        if dcu_sum.get("foamover_alarm"):
+                            alerts.append(
+                                {
+                                    "id": "IDS-DCU-010",
+                                    "severity": "HIGH",
+                                    "mitre_ics": "T0836",
+                                    "title": f"DCU-2 Coke Drum Foamover Risk ({dcu_sum.get('drum_bar')} bar)",
+                                    "detail": "Antifoam disabled or drum overhead valve PV-202 throttled, risking heavy coke-foam carryover into combination tower C-201.",
+                                    "cue_feed": "CAM-FLARE-IR",
+                                    "recommended_action": "Restore antifoam injection, open PV-202 overhead valve, and reduce H-201 coker heater fuel gas.",
+                                }
+                            )
+
                         sev_rank = {"CRITICAL": 3, "HIGH": 2, "WARN": 1, "OK": 0}
                         alerts.sort(key=lambda a: sev_rank.get(a.get("severity", "OK"), 0), reverse=True)
                         highest = alerts[0]["severity"] if alerts else "OK"

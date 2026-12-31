@@ -222,20 +222,22 @@ async def run_or_contain_cyber_drill(action: str = "contain", scenario_id: str =
 
 
 @mcp.tool()
-async def inspect_vps5_skid(tag: str = "") -> str:
-    """Inspect the Tier-2 VPS-5 Mega-CDU 14-asset Equipment Skid (pumps, ISA-75.01 valves, ht heat exchangers, H-101 FMU, C-101, PSV-101, K-101 compressor surge map)."""
-    skid = await _get(f"{COSIM_URL}/api/skid/vps5")
+async def inspect_vps5_skid(tag: str = "", unit_id: str = "VPS-5") -> str:
+    """Inspect any Tier-2 Unit Equipment Skid ('VPS-5' 14 assets, 'FCCU-3' 10 assets, 'DCU-2' 10 assets, or 'HCU-2' 10 assets; default 'VPS-5')."""
+    uid = (unit_id or "VPS-5").strip().upper()
+    skid = await _get(f"{COSIM_URL}/api/skids/{uid}")
     if tag:
         u = tag.strip().upper()
         eq = (skid.get("equipment_by_tag") or {}).get(u)
         if not eq:
-            return json.dumps({"error": f"Unknown tag '{tag}'", "tags": list((skid.get("equipment_by_tag") or {}).keys())})
-        return json.dumps({"tag": u, "equipment": eq, "summary": skid.get("summary")}, indent=2)
+            return json.dumps({"error": f"Unknown tag '{tag}' in {uid}", "tags": list((skid.get("equipment_by_tag") or {}).keys())})
+        return json.dumps({"unit_id": uid, "tag": u, "equipment": eq, "summary": skid.get("summary")}, indent=2)
     return json.dumps(skid, indent=2)
 
 
 @mcp.tool()
 async def control_vps5_equipment(
+    unit_id: str = "VPS-5",
     fv101_pos_pct: Optional[float] = None,
     xv101_open: Optional[bool] = None,
     e102_fouling_rf: Optional[float] = None,
@@ -243,9 +245,16 @@ async def control_vps5_equipment(
     fv301_auto: Optional[bool] = None,
     fv301_pos_pct: Optional[float] = None,
     k101_discharge_throttle_pct: Optional[float] = None,
+    sv301_pos_pct: Optional[float] = None,
+    k301_air_pct: Optional[float] = None,
+    tv401_auto: Optional[bool] = None,
+    tv401_pos_pct: Optional[float] = None,
+    bdv401_open: Optional[bool] = None,
+    antifoam_enabled: Optional[bool] = None,
     reset: Optional[bool] = None,
 ) -> str:
-    """Adjust individual VPS-5 Equipment Skid valves, fouling, or compressor anti-surge loop and return updated skid & plant summary."""
+    """Adjust individual equipment controls on any Tier-2 skid ('VPS-5', 'FCCU-3', 'DCU-2', or 'HCU-2') and return updated skid summary."""
+    uid = (unit_id or "VPS-5").strip().upper()
     body = {
         k: v
         for k, v in {
@@ -256,12 +265,19 @@ async def control_vps5_equipment(
             "fv301_auto": fv301_auto,
             "fv301_pos_pct": fv301_pos_pct,
             "k101_discharge_throttle_pct": k101_discharge_throttle_pct,
+            "sv301_pos_pct": sv301_pos_pct,
+            "k301_air_pct": k301_air_pct,
+            "tv401_auto": tv401_auto,
+            "tv401_pos_pct": tv401_pos_pct,
+            "bdv401_open": bdv401_open,
+            "antifoam_enabled": antifoam_enabled,
             "reset": reset,
         }.items()
         if v is not None
     }
-    res = await _post(f"{COSIM_URL}/api/skid/vps5/controls", body)
-    return json.dumps({"vps5_skid_summary": res["vps5_skid"]["summary"], "alarms": res["vps5_skid"]["alarms"]}, indent=2)
+    res = await _post(f"{COSIM_URL}/api/skids/{uid}/controls", body)
+    sk = (res.get("unit_skids") or {}).get(uid) or res["vps5_skid"]
+    return json.dumps({"unit_id": uid, "skid_summary": sk["summary"], "alarms": sk["alarms"]}, indent=2)
 
 
 mcp_app = mcp.streamable_http_app()

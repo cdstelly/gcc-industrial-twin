@@ -432,6 +432,54 @@ def test_12_vps5_equipment_skid_cascading_physics_and_attacks():
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
 
 
+def test_13_multi_skid_fccu_dcu_hcu_physics_and_ids():
+    post_json(f"{BASE}/api/sim/clock", {"paused": True, "reset": True})
+
+    # 1. Verify all 4 Tier-2 skids (44 total sub-assets) + OpenUSD child prims
+    skids = get_json(f"{BASE}/api/skids")
+    assert skids["count"] == 4
+    assert skids["total_assets"] == 44, f"Expected 44 total skid assets, got {skids['total_assets']}"
+    assert set(skids["order"]) == {"VPS-5", "FCCU-3", "DCU-2", "HCU-2"}
+
+    with urllib.request.urlopen(f"{BASE}/api/plant/openusd", timeout=15) as resp:
+        usda = resp.read().decode("utf-8")
+    assert 'custom string dexpi:tag = "REG-301"' in usda
+    assert 'custom string dexpi:tag = "D-201A"' in usda
+    assert 'custom string dexpi:tag = "R-401"' in usda
+
+    # 2. FCCU-3 Regenerator Afterburn -> fires IDS-FCC-008 CRITICAL
+    fcc = post_json(f"{BASE}/api/skids/FCCU-3/controls", {"k301_air_pct": 128.0, "sv301_pos_pct": 38.0})
+    assert fcc["unit_skids"]["FCCU-3"]["summary"]["afterburn_alarm"] is True
+    time.sleep(0.8)
+    ids_fcc = get_json(f"{OT}/ids")
+    assert any(a["id"] == "IDS-FCC-008" for a in ids_fcc["alerts"]), f"Missing IDS-FCC-008: {ids_fcc}"
+    post_json(f"{BASE}/api/skids/FCCU-3/controls", {"reset": True})
+
+    # 3. HCU-2 Exothermic Reactor Runaway -> fires IDS-HCU-009 CRITICAL; BDV-401 blowdown vents to FL-MAIN
+    hcu = post_json(f"{BASE}/api/skids/HCU-2/controls", {"tv401_auto": False, "tv401_pos_pct": 0.0, "h2_purity_pct": 68.0})
+    assert hcu["unit_skids"]["HCU-2"]["summary"]["rx_runaway"] is True
+    time.sleep(0.8)
+    ids_hcu = get_json(f"{OT}/ids")
+    assert any(a["id"] == "IDS-HCU-009" for a in ids_hcu["alerts"]), f"Missing IDS-HCU-009: {ids_hcu}"
+
+    bdv = post_json(f"{BASE}/api/skids/HCU-2/controls", {"bdv401_open": True})
+    assert bdv["utilities"]["flare_mscfh"] > 200.0
+    post_json(f"{BASE}/api/skids/HCU-2/controls", {"reset": True})
+
+    # 4. DCU-2 Coke Drum Foamover -> fires IDS-DCU-010 HIGH
+    dcu = post_json(f"{BASE}/api/skids/DCU-2/controls", {"antifoam_enabled": False, "fv205_pos_pct": 92.0, "pv202_pos_pct": 14.0})
+    assert dcu["unit_skids"]["DCU-2"]["summary"]["foamover_alarm"] is True
+    time.sleep(0.8)
+    ids_dcu = get_json(f"{OT}/ids")
+    assert any(a["id"] == "IDS-DCU-010" for a in ids_dcu["alerts"]), f"Missing IDS-DCU-010: {ids_dcu}"
+
+    # 5. Clean reset returns everything to nominal
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
+    time.sleep(0.8)
+    ids_end = get_json(f"{OT}/ids")
+    assert ids_end["alert_count"] == 0, f"Expected 0 alerts after reset: {ids_end}"
+
+
 if __name__ == "__main__":
     tests = [
         test_01_health_and_solvers,
@@ -446,6 +494,7 @@ if __name__ == "__main__":
         test_10_spatial_cameras_and_plant_chat,
         test_11_cyber_lab_fdi_spoof_and_ids,
         test_12_vps5_equipment_skid_cascading_physics_and_attacks,
+        test_13_multi_skid_fccu_dcu_hcu_physics_and_ids,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)

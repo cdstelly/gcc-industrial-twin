@@ -53,7 +53,7 @@ from plant_chat import answer_plant_question, get_lmstudio_status
 from sensors_cameras import build_spatial_feeds
 from sim_clock import SimClock
 from thermo_props import get_thermo_capabilities
-from vps5_skid import VPS5EquipmentSkid
+from unit_skids import MultiSkidManager
 
 WARP_SPATIAL_URL = os.getenv("WARP_SPATIAL_URL", "http://warp-spatial:8091")
 OT_GATEWAY_URL = os.getenv("OT_GATEWAY_URL", "http://ot-gateway:8095")
@@ -79,7 +79,8 @@ class OrchestratorRuntime:
         self.weather: Dict[str, Any] = {}
         self.plant: Optional[IndustrialHydraulicPlant] = None
         self.fmu = FMIUnitRunner(fmu_dir=FMU_DIR)
-        self.vps5_skid = VPS5EquipmentSkid()
+        self.skids = MultiSkidManager()
+        self.vps5_skid = self.skids.vps5
         self.last_fmu_state: Dict[str, Any] = {}
         self.last_plume: Dict[str, Any] = {}
         self.last_surrogate: Dict[str, Any] = {"available": False}
@@ -179,18 +180,19 @@ class OrchestratorRuntime:
             online=vps5_online,
         )
 
-        # Evaluate Tier-2 14-asset VPS-5 Equipment Skid (pumps, ISA-75.01 valves, ht HX, K-101 surge, PSV-101 relief)
-        self.vps5_skid.step(
-            vps5_online="VPS-5" not in self.plant.offline_units,
-            crude_bpcd=vps5_bpcd,
-            crude_rho_kg_m3=rho,
-            crude_mu_pa_s=mu,
-            crude_cp_j_kg_k=cp,
+        # Evaluate all 4 Tier-2 Unit Equipment Skids (44 assets: VPS-5, FCCU-3, DCU-2, HCU-2)
+        self.skids.step_all(
+            offline_units=self.plant.offline_units,
+            unit_flows=self.plant.unit_flow_bpcd,
+            unit_temps=self.plant.unit_temp_k,
+            unit_press=self.plant.unit_press_bar,
+            rho=rho,
+            mu=mu,
+            cp=cp,
             ambient_k=self.plant.ambient_temp_k,
+            sim_hours=self.clock.sim_time_s / 3600.0,
             thermo=self.plant.last_thermo,
             heater_fmu=self.last_fmu_state.get("vps5_fired_heater") or {},
-            cdu_temp_k=self.plant.unit_temp_k.get("VPS-5", 635.4),
-            cdu_press_bar=self.plant.unit_press_bar.get("VPS-5", 2.49),
         )
 
         base_flare = (
@@ -198,7 +200,7 @@ class OrchestratorRuntime:
             if self.flare_override_mscfh is not None
             else float(self.plant.last_utilities.get("flare_mscfh", 14.0))
         )
-        flare_rate = base_flare + float(self.vps5_skid.last_psv_flare_mscfh)
+        flare_rate = base_flare + float(self.skids.total_relief_flare_mscfh())
         await self._step_warp_plume(sim_dt_s, flare_rate)
         await self._query_physicsnemo_if_configured(
             self.last_fmu_state["vps5_fired_heater"]["duty_mw"],
@@ -236,7 +238,8 @@ class OrchestratorRuntime:
             "physicsnemo": self.last_surrogate,
             "history": list(self.history),
         }
-        if self.flare_override_mscfh is not None or self.vps5_skid.last_psv_flare_mscfh > 0.0:
+        total_relief = float(self.skids.total_relief_flare_mscfh())
+        if self.flare_override_mscfh is not None or total_relief > 0.0:
             base_fl = (
                 float(self.flare_override_mscfh)
                 if self.flare_override_mscfh is not None
@@ -244,9 +247,10 @@ class OrchestratorRuntime:
             )
             base["utilities"] = {
                 **base["utilities"],
-                "flare_mscfh": round(base_fl + float(self.vps5_skid.last_psv_flare_mscfh), 1),
+                "flare_mscfh": round(base_fl + total_relief, 1),
             }
-        base["vps5_skid"] = self.vps5_skid.last_snapshot
+        base["vps5_skid"] = self.skids.last_snapshots.get("VPS-5") or self.vps5_skid.last_snapshot
+        base["unit_skids"] = self.skids.last_snapshots
         base["sensor_feeds"] = build_spatial_feeds(self.units, self.geo.get("tanks", []), base)
         base["cyber_lab"] = {
             "active_drill": self.active_cyber_drill,
@@ -405,7 +409,7 @@ async def update_clock(req: ClockPatch):
             rt.clock.reset()
             rt.plant.reset_inventories()
             rt.fmu.reset()
-            rt.vps5_skid.reset()
+            rt.skids.reset_all()
             rt.history.clear()
             rt.flare_override_mscfh = None
             rt.wind_override_mph = None
@@ -761,41 +765,48 @@ async def _execute_agentic_tool(name: str, args: Dict[str, Any]):
         }, actions, f"triggered {sid}"
 
     if name == "inspect_vps5_skid":
-        skid = rt.vps5_skid.last_snapshot
+        uid = str(args.get("unit_id") or "VPS-5").strip().upper()
+        skid = rt.skids.last_snapshots.get(uid) or rt.vps5_skid.last_snapshot
         tag = str(args.get("tag") or "").strip().upper()
         if tag:
             eq = (skid.get("equipment_by_tag") or {}).get(tag)
             if not eq:
-                return {"error": f"Unknown VPS-5 skid tag '{tag}'", "tags": list((skid.get("equipment_by_tag") or {}).keys())}, actions, "unknown tag"
-            actions.append({"type": "open_skid", "tag": tag})
-            return {"tag": tag, "equipment": eq, "summary": skid.get("summary")}, actions, f"{tag}: {eq['status']} ({eq['primary']})"
-        actions.append({"type": "open_skid", "tag": None})
+                return {"error": f"Unknown tag '{tag}' in {uid}", "tags": list((skid.get("equipment_by_tag") or {}).keys())}, actions, "unknown tag"
+            actions.append({"type": "open_skid", "unit_id": uid, "tag": tag})
+            return {"unit_id": uid, "tag": tag, "equipment": eq, "summary": skid.get("summary")}, actions, f"{uid}/{tag}: {eq['status']} ({eq['primary']})"
+        actions.append({"type": "open_skid", "unit_id": uid, "tag": None})
         return {
+            "unit_id": uid,
             "skid_name": skid.get("skid_name"),
             "libraries": skid.get("libraries"),
             "summary": skid.get("summary"),
             "alarms": skid.get("alarms"),
             "equipment": [{k: e[k] for k in ("tag", "name", "dexpi_class", "status", "primary", "alarm_reason", "metrics")} for e in skid.get("equipment", [])],
-        }, actions, f"14 VPS-5 skid assets ({skid.get('summary', {}).get('alarm_count', 0)} alarm)"
+        }, actions, f"{uid}: {skid.get('summary', {}).get('asset_count', 0)} assets ({skid.get('summary', {}).get('alarm_count', 0)} alarm)"
 
     if name == "control_vps5_equipment":
-        patch = VPS5SkidPatch(
-            p101a_speed_pct=args.get("p101a_speed_pct"),
-            p101b_running=args.get("p101b_running"),
-            xv101_open=args.get("xv101_open"),
-            fv101_pos_pct=args.get("fv101_pos_pct"),
-            e102_fouling_rf=args.get("e102_fouling_rf"),
-            fv105_auto=args.get("fv105_auto"),
-            fv105_pos_pct=args.get("fv105_pos_pct"),
-            pv102_pos_pct=args.get("pv102_pos_pct"),
-            fv301_auto=args.get("fv301_auto"),
-            fv301_pos_pct=args.get("fv301_pos_pct"),
-            k101_discharge_throttle_pct=args.get("k101_discharge_throttle_pct"),
-            reset=args.get("reset"),
-        )
-        out = await update_vps5_skid_controls(patch)
-        actions.append({"type": "open_skid", "tag": None})
-        return {"skid_summary": out["vps5_skid"]["summary"], "alarms": out["vps5_skid"]["alarms"]}, actions, f"updated VPS-5 skid ({out['vps5_skid']['summary']['alarm_count']} alarm)"
+        uid = str(args.get("unit_id") or "VPS-5").strip().upper()
+        if uid == "VPS-5":
+            patch = VPS5SkidPatch(
+                p101a_speed_pct=args.get("p101a_speed_pct"),
+                p101b_running=args.get("p101b_running"),
+                xv101_open=args.get("xv101_open"),
+                fv101_pos_pct=args.get("fv101_pos_pct"),
+                e102_fouling_rf=args.get("e102_fouling_rf"),
+                fv105_auto=args.get("fv105_auto"),
+                fv105_pos_pct=args.get("fv105_pos_pct"),
+                pv102_pos_pct=args.get("pv102_pos_pct"),
+                fv301_auto=args.get("fv301_auto"),
+                fv301_pos_pct=args.get("fv301_pos_pct"),
+                k101_discharge_throttle_pct=args.get("k101_discharge_throttle_pct"),
+                reset=args.get("reset"),
+            )
+            out = await update_vps5_skid_controls(patch)
+        else:
+            out = await update_unit_skid_controls(uid, dict(args))
+        sk = (out.get("unit_skids") or {}).get(uid) or out["vps5_skid"]
+        actions.append({"type": "open_skid", "unit_id": uid, "tag": None})
+        return {"unit_id": uid, "skid_summary": sk["summary"], "alarms": sk["alarms"]}, actions, f"updated {uid} skid ({sk['summary']['alarm_count']} alarm)"
 
     return {"error": f"Unknown tool '{name}'"}, actions, "unknown tool"
 
@@ -815,10 +826,48 @@ class VPS5SkidPatch(BaseModel):
     reset: Optional[bool] = None
 
 
+@app.get("/api/skids")
+async def list_unit_skids():
+    _touch()
+    return {
+        "order": rt.skids.SKID_ORDER,
+        "count": len(rt.skids.last_snapshots),
+        "total_assets": sum(s["summary"]["asset_count"] for s in rt.skids.last_snapshots.values()),
+        "skids": rt.skids.last_snapshots,
+    }
+
+
+@app.get("/api/skids/{unit_id}")
+async def get_unit_skid(unit_id: str):
+    _touch()
+    uid = unit_id.strip().upper()
+    sk = rt.skids.last_snapshots.get(uid)
+    if not sk:
+        raise HTTPException(status_code=404, detail=f"No Tier-2 skid registered for '{uid}'. Available: {rt.skids.SKID_ORDER}")
+    return sk
+
+
+@app.post("/api/skids/{unit_id}/controls")
+async def update_unit_skid_controls(unit_id: str, patch: Dict[str, Any]):
+    _touch()
+    assert rt.plant is not None
+    uid = unit_id.strip().upper()
+    if uid == "VPS-5":
+        return await update_vps5_skid_controls(VPS5SkidPatch(**{k: v for k, v in patch.items() if k in VPS5SkidPatch.model_fields}))
+    async with rt.lock:
+        if not rt.skids.apply_patch(uid, patch):
+            raise HTTPException(status_code=404, detail=f"No Tier-2 skid registered for '{uid}'")
+        await rt.execute_step(10.0, n_sub=1, commit=False)
+        payload = rt.build_state_payload()
+    if rt.ws_clients:
+        await rt._broadcast_ws(payload)
+    return payload
+
+
 @app.get("/api/skid/vps5")
 async def get_vps5_skid():
     _touch()
-    return rt.vps5_skid.last_snapshot
+    return rt.skids.last_snapshots.get("VPS-5") or rt.vps5_skid.last_snapshot
 
 
 @app.post("/api/skid/vps5/controls")
@@ -876,7 +925,7 @@ async def _reset_plant_internal():
     rt.clock.reset()
     rt.plant.reset_inventories()
     rt.fmu.reset()
-    rt.vps5_skid.reset()
+    rt.skids.reset_all()
     rt.history.clear()
     rt.flare_override_mscfh = None
     rt.wind_override_mph = None
