@@ -578,10 +578,11 @@ function renderCyberLab(cyber) {
     } else {
       listEl.innerHTML = alerts.map((a) => {
         const cls = a.severity === "CRITICAL" ? "sev-critical" : a.severity === "HIGH" ? "sev-high" : "sev-warn";
+        const camShort = String(a.cue_feed || "Cam").replace(/^CAM-/, "");
         return `<div class="ids-alert-card">
           <div class="ids-alert-head">
             <span class="sev-pill ${cls}">${a.id} · ${a.severity} · ${a.mitre_ics}</span>
-            <button class="btn-subtle btn-xs" data-cue-feed="${a.cue_feed || "CAM-FLARE-IR"}">📷 ${a.cue_feed || "Cam"}</button>
+            <button class="btn-subtle btn-xs nowrap" data-cue-feed="${a.cue_feed || "CAM-FLARE-IR"}" title="Open ${a.cue_feed || "camera"}">📷 ${camShort}</button>
           </div>
           <div class="ids-alert-title">${a.title}</div>
           <div class="ids-alert-detail">${a.detail}</div>
@@ -1061,12 +1062,14 @@ function renderTelemetry(st) {
   document.getElementById("sim-clock-readout").textContent = `${clk.sim_hours.toFixed(2)}h · ${clk.paused ? "PAUSED" : clk.sim_speed + "x"}`;
   document.getElementById("sim-clock-readout").title = `Simulated elapsed: ${clk.sim_hours.toFixed(2)} h (${clk.sim_days.toFixed(2)} days)`;
 
-  // Active speed button highlight
+  // Active speed button highlight + compact mobile/tablet dropdown sync
   document.querySelectorAll("#speed-buttons button").forEach((btn) => {
     const sp = Number(btn.dataset.speed);
     const active = clk.paused ? sp === 0 : Math.abs(clk.sim_speed - sp) < 0.1;
     btn.classList.toggle("active", active);
   });
+  const speedSelEl = document.getElementById("speed-select");
+  if (speedSelEl) speedSelEl.value = String(clk.paused ? 0 : Math.round(clk.sim_speed || 60));
 
   // Outage button highlights + unit colors
   const offSet = new Set(st.offline_units || []);
@@ -1291,15 +1294,16 @@ function wireUI() {
       const st = await fetch("/api/chat/status").then((r) => r.json());
       if (st.connected && st.loaded_model) {
         activeLlmModel = st.loaded_model;
-        badge.textContent = `🟢 LM Studio: ${st.loaded_model}`;
+        const prov = st.provider || "AI Copilot";
+        badge.textContent = `🟢 ${prov}: ${st.loaded_model}`;
         badge.classList.add("online");
       } else {
         activeLlmModel = null;
-        badge.textContent = "⚡ Deterministic Telemetry (LM Studio offline)";
+        badge.textContent = "⚡ Deterministic Physics Copilot · Live Telemetry";
         badge.classList.remove("online");
       }
     } catch {
-      badge.textContent = "⚡ Deterministic Telemetry";
+      badge.textContent = "⚡ Deterministic Physics Copilot · Live Telemetry";
       badge.classList.remove("online");
     }
   };
@@ -1515,7 +1519,8 @@ function wireUI() {
       if (res.lmstudio_connected && res.model) {
         activeLlmModel = res.model;
         const badge = document.getElementById("llm-status-badge");
-        if (badge) { badge.textContent = `🟢 LM Studio: ${res.model}`; badge.classList.add("online"); }
+        const prov = (res.engine || "").split("·")[0].trim() || "AI Copilot";
+        if (badge) { badge.textContent = `🟢 ${prov}: ${res.model}`; badge.classList.add("online"); }
       }
       for (const act of res.actions || []) {
         if (act.type === "open_camera") openCameraModal(act.feed_id);
@@ -1691,6 +1696,7 @@ function openChatAndSend(prompt) {
 async function openFleetModal() {
   const modal = document.getElementById("fleet-modal");
   if (!modal) return;
+  lastFleetRenderSig = "";
   document.getElementById("skid-modal").style.display = "none";
   document.getElementById("camera-modal").style.display = "none";
   modal.style.display = "flex";
@@ -1734,12 +1740,12 @@ async function triggerFleetScenario(scenarioId) {
   const banner = document.getElementById("fleet-event-banner");
   if (banner) {
     banner.style.display = "block";
-    banner.innerHTML = `<strong>Executing regional disruption across all 3 Gulf Coast facilities…</strong> Stepping pandapipes, thermo/CoolProp, and compiled C FMUs…`;
+    banner.innerHTML = `<strong>Executing regional disruption across all 5 Gulf Coast facilities…</strong> Stepping pandapipes, thermo/CoolProp, and compiled C FMUs…`;
   }
   try {
     const data = await postJson("/api/fleet/scenario", { scenario_id: scenarioId }, "fleet_scenario");
     lastFleetData = data;
-    renderFleetModal(data);
+    renderFleetModal(data, true);
     updateFleetTopbarBadge(data);
   } catch (err) {
     console.error("Fleet scenario failed:", err);
@@ -1750,7 +1756,7 @@ async function resetFleetAll() {
   try {
     const data = await postJson("/api/fleet/reset", {}, "fleet_reset");
     lastFleetData = data;
-    renderFleetModal(data);
+    renderFleetModal(data, true);
     updateFleetTopbarBadge(data);
   } catch (err) {
     console.error("Fleet reset failed:", err);
@@ -1771,7 +1777,7 @@ function renderGulfCoastMap(data) {
     motiva_port_arthur: { dx: -16, dy: -22, anchor: "end" },
     sabine_pass_lng: { dx: 16, dy: 24, anchor: "start" },
     lake_charles_cracker: { dx: 0, dy: -28, anchor: "middle" },
-    basf_geismar: { dx: -18, dy: -16, anchor: "end" },
+    basf_geismar: { dx: 18, dy: -18, anchor: "start" },
     st_james_crude_hub: { dx: 16, dy: 20, anchor: "start" },
   };
 
@@ -1782,10 +1788,10 @@ function renderGulfCoastMap(data) {
     const x1 = Number(px(a.lon)), y1 = Number(py(a.lat));
     const x2 = Number(px(b.lon)), y2 = Number(py(b.lat));
     const mx = (x1 + x2) / 2;
-    const my = (y1 + y2) / 2 + (c.id === "corridor_giww_barge" ? 54 : (c.id === "corridor_tx_la_gas" ? -30 : 0));
+    const my = (y1 + y2) / 2 + (c.id === "corridor_giww_barge" ? 54 : (c.id === "corridor_tx_la_gas" ? -44 : 0));
     const d = `M ${x1} ${y1} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${x2} ${y2}`;
-    const lx = (0.25 * x1 + 0.5 * mx + 0.25 * x2).toFixed(1);
-    const ly = (0.25 * y1 + 0.5 * my + 0.25 * y2 + (c.id === "corridor_giww_barge" ? 13 : -7)).toFixed(1);
+    const lx = (0.25 * x1 + 0.5 * mx + 0.25 * x2 + (c.id === "corridor_tx_la_gas" ? -18 : 0)).toFixed(1);
+    const ly = (0.25 * y1 + 0.5 * my + 0.25 * y2 + (c.id === "corridor_giww_barge" ? 13 : -9)).toFixed(1);
     const isCut = data.active_event?.id === "fleet_pipeline_cut" && c.id === "corridor_tx_la_gas";
     const col = isCut ? "#ef4444" : c.color;
     return `
@@ -1857,7 +1863,23 @@ function renderGulfCoastMap(data) {
   });
 }
 
-function renderFleetModal(data) {
+let lastFleetRenderSig = "";
+
+function renderFleetModal(data, force = false) {
+  const modal = document.getElementById("fleet-modal");
+  const sig = JSON.stringify({
+    ev: data.active_event?.id || null,
+    t: data.totals,
+    s: (data.sites || []).map((x) => [x.site_id, x.status, x.ids_alert_count, x.primary_kpi_value, x.secondary_kpi_value, x.active_in_hud]),
+  });
+  if (!force && sig === lastFleetRenderSig) return;
+  if (!force && modal && modal.matches(":hover") && lastFleetRenderSig) {
+    // Only update header pills & event banner while hovering so buttons/cards never flicker
+    const prevKey = lastFleetRenderSig.split('"s":')[0];
+    const nextKey = sig.split('"s":')[0];
+    if (prevKey === nextKey) return;
+  }
+  lastFleetRenderSig = sig;
   const pillsEl = document.getElementById("fleet-totals-pills");
   const t = data.totals || {};
   if (pillsEl) {
@@ -2248,11 +2270,56 @@ async function boot() {
   applySiteUISchema(profile);
   buildSceneFromProfile(profile);
   renderTelemetry(live);
+  const bootEl = document.getElementById("boot-overlay");
+  if (bootEl) {
+    bootEl.classList.add("fade-out");
+    setTimeout(() => { bootEl.style.display = "none"; }, 260);
+  }
+
+  // Sync compact speed dropdown (used < 1280px & mobile) with speed buttons
+  const speedSel = document.getElementById("speed-select");
+  if (speedSel) {
+    speedSel.addEventListener("change", async () => {
+      const spd = Number(speedSel.value);
+      const st = await postJson("/api/sim/clock", { sim_speed: spd, paused: spd === 0 }, "speed_select");
+      renderTelemetry(st);
+    });
+  }
+
+  // Mobile / tablet slide-over panel drawer toggles (< 1100px)
+  const leftPanel = document.querySelector(".panel-left");
+  const rightPanel = document.querySelector(".panel-right");
+  const backdrop = document.getElementById("drawer-backdrop");
+  const btnMobCtrl = document.getElementById("btn-mob-controls");
+  const btnMobTel = document.getElementById("btn-mob-telemetry");
+  const closeDrawers = () => {
+    leftPanel?.classList.remove("drawer-open");
+    rightPanel?.classList.remove("drawer-open");
+    btnMobCtrl?.classList.remove("active");
+    btnMobTel?.classList.remove("active");
+    if (backdrop) backdrop.style.display = "none";
+  };
+  const toggleDrawer = (which) => {
+    const isLeft = which === "left";
+    const target = isLeft ? leftPanel : rightPanel;
+    const wasOpen = target?.classList.contains("drawer-open");
+    closeDrawers();
+    if (!wasOpen && target) {
+      target.classList.add("drawer-open");
+      (isLeft ? btnMobCtrl : btnMobTel)?.classList.add("active");
+      if (backdrop) backdrop.style.display = "block";
+    }
+  };
+  btnMobCtrl?.addEventListener("click", () => toggleDrawer("left"));
+  btnMobTel?.addEventListener("click", () => toggleDrawer("right"));
+  backdrop?.addEventListener("click", closeDrawers);
+  document.getElementById("btn-mob-fleet")?.addEventListener("click", () => { closeDrawers(); openFleetModal(); });
+  document.getElementById("btn-mob-tour")?.addEventListener("click", () => { closeDrawers(); if (tourActive) exitGuidedTour(true); else startGuidedTour(0); });
 
   const wDev = health.solvers?.warp_spatial?.device || "cpu";
   const wVer = health.solvers?.warp_spatial?.warp_version || "1.20";
   const sb = document.getElementById("solver-badges");
-  sb.textContent = `5 Solvers · Warp ${wVer} (${wDev})`;
+  sb.textContent = `5 Solvers · Warp (${wDev})`;
   sb.title = `pandapipes · thermo PRMIX · CoolProp IAPWS-95 · FMPy Native FMU · NVIDIA Warp ${wVer} (${wDev}) · OPC-UA/Modbus`;
 
   if (new URLSearchParams(location.search).get("tour") === "1") {

@@ -2,12 +2,22 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Gulf Coast Cyber — Industrial Co-Sim Digital Twin</title>
-  <link rel="stylesheet" href="/styles.css?v=0.9" />
+  <link rel="stylesheet" href="/styles.css?v=1.0" />
 </head>
 <body>
   <div id="canvas-3d"></div>
+
+  <!-- Cloud Run Cold-Start Hydration Overlay (dismissed on first telemetry frame) -->
+  <div id="boot-overlay" class="boot-overlay">
+    <div class="boot-card">
+      <div class="boot-pulse"></div>
+      <div class="boot-title">Waking Industrial Physics Solvers…</div>
+      <div class="boot-sub">NVIDIA Warp 1.20 · pandapipes · CoolProp · 3 Native C FMUs · 5 Gulf Coast Facilities</div>
+    </div>
+  </div>
+  <div id="drawer-backdrop" class="drawer-backdrop" style="display:none;"></div>
 
   <header class="topbar" id="topbar">
     <div class="brand">
@@ -30,6 +40,15 @@
         <button data-speed="1440">1440x</button>
         <button data-speed="3600">3600x</button>
       </div>
+      <select id="speed-select" class="speed-select" aria-label="Simulation speed">
+        <option value="0">⏸ Pause</option>
+        <option value="1">1x</option>
+        <option value="10">10x</option>
+        <option value="60" selected>60x</option>
+        <option value="600">600x</option>
+        <option value="1440">1440x</option>
+        <option value="3600">3600x</option>
+      </select>
       <button id="btn-step-1h" class="btn-subtle nowrap" title="Advance exactly 1 simulated hour">+1h</button>
       <button id="btn-reset" class="btn-subtle nowrap" title="Reset clock & inventories">↺</button>
     </div>
@@ -183,7 +202,7 @@
     <div class="tour-top">
       <div class="tour-meta">
         <span id="tour-step-badge" class="badge-tour nowrap">CHAPTER 1 / 7</span>
-        <strong id="tour-title" class="ellipsis">Gulf Coast Executive Demo Tour</strong>
+        <strong id="tour-title" class="tour-title">Gulf Coast Executive Demo Tour</strong>
       </div>
       <div class="tour-controls">
         <button id="btn-tour-prev" class="btn-subtle btn-xs nowrap">◀ Prev</button>
@@ -270,7 +289,7 @@
       <button id="btn-close-cam" class="btn-subtle btn-xs">✕</button>
     </div>
     <div class="cam-stage">
-      <video id="cam-video" autoplay loop muted playsinline style="display:none;"></video>
+      <video id="cam-video" autoplay loop muted playsinline webkit-playsinline style="display:none;"></video>
       <canvas id="cam-canvas" width="480" height="270"></canvas>
     </div>
     <div id="cam-meta" class="cam-meta"></div>
@@ -285,8 +304,7 @@
           <strong class="ellipsis">Plant Operations Chat</strong>
         </div>
         <div class="cam-sub ellipsis">
-          <span id="llm-status-badge" class="llm-status">Checking LM Studio…</span>
-          · <code>MCP :8096</code>
+          <span id="llm-status-badge" class="llm-status">Connecting Copilot…</span>
         </div>
       </div>
       <div style="display:flex;gap:4px;flex-shrink:0;">
@@ -304,6 +322,14 @@
     </form>
   </div>
 
-  <script type="module" src="/app.js?v=0.9"></script>
+  <!-- Compact Mobile / Tablet Drawer Dock (hidden on desktop >= 1100px) -->
+  <nav id="mobile-dock" class="mobile-dock" aria-label="Mobile controls">
+    <button id="btn-mob-controls" class="mob-dock-btn">🎛 Controls</button>
+    <button id="btn-mob-telemetry" class="mob-dock-btn">📊 Telemetry</button>
+    <button id="btn-mob-fleet" class="mob-dock-btn">🌐 Fleet</button>
+    <button id="btn-mob-tour" class="mob-dock-btn mob-dock-tour">🎬 Tour</button>
+  </nav>
+
+  <script type="module" src="/app.js?v=1.0"></script>
 </body>
 </html>

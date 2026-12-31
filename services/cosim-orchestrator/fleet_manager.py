@@ -179,9 +179,9 @@ def _site_headline_metrics(site_id: str, st: Dict[str, Any]) -> Dict[str, Any]:
         bog = (skids.get("BOG-1") or {}).get("summary") or {}
         return {
             "primary_kpi_label": "LNG Output",
-            "primary_kpi_value": f"{ut.get('lng_production_mtpa', 28.0)} MTPA ({int(ut.get('feed_gas_mmscfd', 4400)):,} MMscfd)",
+            "primary_kpi_value": f"{ut.get('lng_production_mtpa', 28.0)} MTPA · {float(ut.get('feed_gas_mmscfd') or 4400)/1000:.1f} Bcfd",
             "secondary_kpi_label": "MCHE / Tank P",
-            "secondary_kpi_value": f"{tr1.get('mche_out_c', -161)} °C · {bog.get('tank_press_bar', 1.16)} bar",
+            "secondary_kpi_value": f"{tr1.get('mche_out_c', -161)}°C · {bog.get('tank_press_bar', 1.16)}b",
             "accent_color": "#22d3ee",
         }
     if site_id == "basf_geismar":
@@ -189,9 +189,9 @@ def _site_headline_metrics(site_id: str, st: Dict[str, Any]) -> Dict[str, Any]:
         ph = (skids.get("PHOSGENE-1") or {}).get("summary") or {}
         return {
             "primary_kpi_label": "Verbund Output",
-            "primary_kpi_value": f"{ut.get('total_verbund_prod_th', 160.0)} t/h (MDI {ut.get('mdi_prod_th', 68.5)})",
+            "primary_kpi_value": f"{ut.get('total_verbund_prod_th', 160.0)} t/h · MDI {ut.get('mdi_prod_th', 68.5)}",
             "secondary_kpi_label": "EO FMU / Cl₂",
-            "secondary_kpi_value": f"{eo.get('reactor_temp_c', 241)} °C · {ph.get('cl2_ppm', 0.04)} ppm",
+            "secondary_kpi_value": f"{eo.get('reactor_temp_c', 241)}°C · {ph.get('cl2_ppm', 0.04)} ppm",
             "accent_color": "#84cc16",
         }
     if site_id == "st_james_crude_hub":
@@ -199,7 +199,7 @@ def _site_headline_metrics(site_id: str, st: Dict[str, Any]) -> Dict[str, Any]:
         cap = (skids.get("CAPLINE-PS") or {}).get("summary") or {}
         return {
             "primary_kpi_label": "Hub Receipt",
-            "primary_kpi_value": f"{int(ut.get('total_receipt_bpcd', 1900000)):,} BPCD",
+            "primary_kpi_value": f"{float(ut.get('total_receipt_bpcd') or 1900000)/1_000_000:.2f} MMBPD",
             "secondary_kpi_label": "LOCAP P / RTTM",
             "secondary_kpi_value": f"{loc.get('peak_press_bar', 44)} bar · Δ{int(cap.get('leak_bpcd', 0)):,}",
             "accent_color": "#10b981",
@@ -209,9 +209,9 @@ def _site_headline_metrics(site_id: str, st: Dict[str, Any]) -> Dict[str, Any]:
         ld = (skids.get("LDPE-1") or {}).get("summary") or {}
         return {
             "primary_kpi_label": "Ethylene Output",
-            "primary_kpi_value": f"{ut.get('ethylene_mtyr', 1.54)} Mt/yr ({ut.get('ethylene_prod_th', 176)} t/h)",
+            "primary_kpi_value": f"{ut.get('ethylene_mtyr', 1.54)} Mt/yr · {ut.get('ethylene_prod_th', 176)} t/h",
             "secondary_kpi_label": "FMU TMT / LDPE",
-            "secondary_kpi_value": f"{cr.get('tmt_c', 982)} °C · {int(ld.get('press_bar', 2600)):,} b",
+            "secondary_kpi_value": f"{cr.get('tmt_c', 982)}°C · {int(ld.get('press_bar', 2600)):,}b",
             "accent_color": "#c084fc",
         }
     return {
@@ -240,7 +240,9 @@ async def build_fleet_overview(rt: Any, cache_dir: Path) -> Dict[str, Any]:
         site, st = await rt.get_site_snapshot(sid)
         skids_b = site.list_skids()
         skid_alarms = sum(int((s.get("summary") or {}).get("alarm_count", 0)) for s in (skids_b.get("skids") or {}).values())
-        ot_alerts = (st.get("cyber_lab") or {}).get("ids", {}).get("alerts") or []
+        ot_alerts = list((st.get("cyber_lab") or {}).get("ids", {}).get("alerts") or [])
+        if sid == rt.registry.active_site_id and getattr(rt, "last_cyber_ids", None):
+            ot_alerts.extend((rt.last_cyber_ids or {}).get("alerts") or [])
         site_alerts = st.get("site_ids_alerts") or []
         seen_ids = set()
         ids_alerts = []
