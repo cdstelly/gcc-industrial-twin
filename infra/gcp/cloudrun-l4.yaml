@@ -1,0 +1,144 @@
+# Google Cloud Run Multi-Container Service with Serverless NVIDIA L4 GPU (Scale-to-Zero)
+# Rendered & deployed by infra/gcp/deploy_cloudrun.sh
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: __SERVICE_NAME__
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/launch-stage: GA
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/gpu-zonal-redundancy-disabled: "true"
+        run.googleapis.com/container-dependencies: '{"web-ui":["cosim-orchestrator","ot-gateway","twin-mcp"],"ot-gateway":["cosim-orchestrator"],"twin-mcp":["cosim-orchestrator","ot-gateway"],"cosim-orchestrator":["warp-spatial"]}'
+    spec:
+      containerConcurrency: 40
+      timeoutSeconds: 3600
+      nodeSelector:
+        run.googleapis.com/accelerator: nvidia-l4
+      containers:
+        - name: web-ui
+          image: __IMAGE_PREFIX__/web-ui:__TAG__
+          ports:
+            - name: http1
+              containerPort: 8080
+          env:
+            - name: NGINX_PORT
+              value: "8080"
+            - name: COSIM_UPSTREAM
+              value: "127.0.0.1:8090"
+            - name: OT_UPSTREAM
+              value: "127.0.0.1:8095"
+            - name: MCP_UPSTREAM
+              value: "127.0.0.1:8096"
+          resources:
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          startupProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            failureThreshold: 24
+
+        - name: warp-spatial
+          image: __IMAGE_PREFIX__/warp-spatial:__TAG__
+          env:
+            - name: WARP_DEVICE_PREF
+              value: "auto"
+            - name: WARP_CACHE_DIR
+              value: "/tmp/warp_cache"
+            - name: PORT
+              value: "8091"
+          resources:
+            limits:
+              cpu: "4"
+              memory: "16Gi"
+              nvidia.com/gpu: "1"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8091
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 36
+
+        - name: cosim-orchestrator
+          image: __IMAGE_PREFIX__/cosim-orchestrator:__TAG__
+          env:
+            - name: WARP_SPATIAL_URL
+              value: "http://127.0.0.1:8091"
+            - name: OT_GATEWAY_URL
+              value: "http://127.0.0.1:8095"
+            - name: CACHE_DIR
+              value: "/tmp/data_cache"
+            - name: FMU_DIR
+              value: "/app/fmus"
+            - name: PORT
+              value: "8090"
+            - name: GEMINI_MODEL
+              value: "__GEMINI_MODEL__"
+__GEMINI_SECRET_BLOCK__
+          resources:
+            limits:
+              cpu: "2"
+              memory: "6Gi"
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 8090
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 36
+
+        - name: ot-gateway
+          image: __IMAGE_PREFIX__/ot-gateway:__TAG__
+          env:
+            - name: COSIM_URL
+              value: "http://127.0.0.1:8090"
+            - name: OPCUA_PORT
+              value: "4840"
+            - name: MODBUS_PORT
+              value: "5025"
+            - name: HTTP_PORT
+              value: "8095"
+          resources:
+            limits:
+              cpu: "1"
+              memory: "2Gi"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8095
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 24
+
+        - name: twin-mcp
+          image: __IMAGE_PREFIX__/twin-mcp:__TAG__
+          env:
+            - name: COSIM_URL
+              value: "http://127.0.0.1:8090"
+            - name: OT_URL
+              value: "http://127.0.0.1:8095"
+            - name: PORT
+              value: "8096"
+          resources:
+            limits:
+              cpu: "500m"
+              memory: "1Gi"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8096
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 24

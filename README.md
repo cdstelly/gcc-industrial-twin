@@ -159,7 +159,17 @@ Connect AI assistants (Antigravity, Cursor, LM Studio, or any Streamable-HTTP MC
 python3 tests/test_industrial_twin.py
 ```
 
-### 4. Deploy Phase 2 on GCP NVIDIA L4 (CUDA Warp + PhysicsNeMo)
+### 4. Deploy to GCP Cloud Run with Serverless NVIDIA L4 GPU (Scale-to-Zero)
+Deploys all 5 containers as a single multi-container Cloud Run service with **1× NVIDIA L4 GPU** (`minScale: 0`, **\$0/hr when idle**) and optional **Gemini API** Copilot via Secret Manager:
+```bash
+GCP_PROJECT_ID=<your-gcp-project> ./infra/gcp/deploy_cloudrun.sh
+# Optional: attach a Gemini API key for cloud AI Copilot
+GCP_PROJECT_ID=<your-gcp-project> GEMINI_API_KEY=<key> ./infra/gcp/deploy_cloudrun.sh --skip-build
+# Optional: CPU-only scale-to-zero fallback (Always-Free friendly)
+GCP_PROJECT_ID=<your-gcp-project> ./infra/gcp/deploy_cloudrun.sh --cpu-only
+```
+
+### 5. Deploy Dedicated GCP NVIDIA L4 VM (PhysicsNeMo + External OPC-UA/Modbus)
 ```bash
 ./infra/gcp/provision_l4_vm.sh
 docker compose -f docker-compose.yml -f docker-compose.gcp-l4.yml --profile gpu up -d --build

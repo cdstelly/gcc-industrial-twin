@@ -1,0 +1,66 @@
+# Parallel native linux/amd64 container builds for GCP Cloud Run (Artifact Registry)
+substitutions:
+  _REGION: us-central1
+  _REPO: gcc-industrial-twin
+  _TAG: latest
+
+options:
+  machineType: E2_HIGHCPU_8
+  logging: CLOUD_LOGGING_ONLY
+
+steps:
+  - id: build-warp-spatial
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/warp-spatial:${_TAG}
+      - ./services/warp-spatial
+
+  - id: build-cosim-orchestrator
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    args:
+      - build
+      - -f
+      - ./services/cosim-orchestrator/Dockerfile
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/cosim-orchestrator:${_TAG}
+      - .
+
+  - id: build-ot-gateway
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/ot-gateway:${_TAG}
+      - ./services/ot-gateway
+
+  - id: build-twin-mcp
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    args:
+      - build
+      - -f
+      - ./services/twin-mcp/Dockerfile
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/twin-mcp:${_TAG}
+      - .
+
+  - id: build-web-ui
+    name: gcr.io/cloud-builders/docker
+    waitFor: ['-']
+    args:
+      - build
+      - -t
+      - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/web-ui:${_TAG}
+      - ./services/web-ui
+
+images:
+  - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/warp-spatial:${_TAG}
+  - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/cosim-orchestrator:${_TAG}
+  - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/ot-gateway:${_TAG}
+  - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/twin-mcp:${_TAG}
+  - ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/web-ui:${_TAG}

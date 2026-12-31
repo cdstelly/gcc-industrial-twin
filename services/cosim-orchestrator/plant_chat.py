@@ -31,6 +31,17 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 import httpx
 
 LMSTUDIO_ENV_URL = os.getenv("LMSTUDIO_BASE_URL", "http://host.lima.internal:1234/v1")
+GEMINI_API_KEY = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+LLM_API_KEY = (os.getenv("LLM_API_KEY") or GEMINI_API_KEY or "").strip()
+LLM_BASE_URL = (
+    os.getenv("LLM_BASE_URL")
+    or ("https://generativelanguage.googleapis.com/v1beta/openai" if GEMINI_API_KEY else "")
+).strip().rstrip("/")
+LLM_MODEL = (
+    os.getenv("LLM_MODEL")
+    or os.getenv("GEMINI_MODEL")
+    or ("gemini-2.5-flash" if GEMINI_API_KEY else "")
+).strip()
 
 _CANDIDATE_BASES = [
     LMSTUDIO_ENV_URL,
@@ -254,11 +265,11 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "switch_active_site",
-            "description": "Switch the active facility rendered in the 3D HUD & OT gateway ('motiva_port_arthur' or 'sabine_pass_lng'). Call ONLY when the operator explicitly asks to switch plants.",
+            "description": "Switch the active facility rendered in the 3D HUD & OT gateway ('motiva_port_arthur', 'sabine_pass_lng', 'lake_charles_cracker', 'basf_geismar', or 'st_james_crude_hub'). Call ONLY when the operator explicitly asks to switch plants.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "site_id": {"type": "string", "description": "'motiva_port_arthur' or 'sabine_pass_lng'."}
+                    "site_id": {"type": "string", "description": "One of: motiva_port_arthur, sabine_pass_lng, lake_charles_cracker, basf_geismar, st_james_crude_hub."}
                 },
                 "required": ["site_id"],
             },
@@ -286,9 +297,55 @@ def _candidate_urls() -> List[str]:
     return out
 
 
+def _cloud_llm_config() -> Optional[Dict[str, Any]]:
+    """Return configured cloud OpenAI-compatible provider (e.g., Gemini API) if set."""
+    api_key = (os.getenv("LLM_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+    base_url = (
+        os.getenv("LLM_BASE_URL")
+        or ("https://generativelanguage.googleapis.com/v1beta/openai" if api_key else "")
+    ).strip().rstrip("/")
+    if not (api_key and base_url):
+        return None
+    is_gemini = "generativelanguage.googleapis.com" in base_url
+    model = (
+        os.getenv("LLM_MODEL")
+        or os.getenv("GEMINI_MODEL")
+        or ("gemini-2.5-flash" if is_gemini else "gpt-4o-mini")
+    ).strip()
+    avail = [model]
+    if is_gemini:
+        for extra in ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"):
+            if extra not in avail:
+                avail.append(extra)
+    return {
+        "provider": "Gemini API" if is_gemini else "Cloud LLM",
+        "base_url": base_url,
+        "api_key": api_key,
+        "model": model,
+        "available_models": avail,
+    }
+
+
+def _auth_headers(api_key: Optional[str]) -> Dict[str, str]:
+    if api_key:
+        return {"Authorization": f"Bearer {api_key}"}
+    return {}
+
+
 async def get_lmstudio_status() -> Dict[str, Any]:
-    """Probe local LM Studio server across Rancher Desktop / Docker Desktop host bridges."""
+    """Return cloud LLM status (Gemini API if configured) or probe local LM Studio."""
     global _CACHED_BASE_URL
+    cloud = _cloud_llm_config()
+    if cloud:
+        return {
+            "connected": True,
+            "provider": cloud["provider"],
+            "base_url": cloud["base_url"],
+            "loaded_model": cloud["model"],
+            "loaded_models": [cloud["model"]],
+            "available_models": cloud["available_models"],
+            "agentic_tools": len(AGENTIC_TOOLS),
+        }
     for base in _candidate_urls():
         root = _strip_v1(base)
         try:
@@ -302,6 +359,7 @@ async def get_lmstudio_status() -> Dict[str, Any]:
                     _CACHED_BASE_URL = f"{root}/v1"
                     return {
                         "connected": True,
+                        "provider": "LM Studio",
                         "base_url": _CACHED_BASE_URL,
                         "loaded_model": loaded[0] if loaded else (avail[0] if avail else None),
                         "loaded_models": loaded,
@@ -315,6 +373,7 @@ async def get_lmstudio_status() -> Dict[str, Any]:
                     _CACHED_BASE_URL = f"{root}/v1"
                     return {
                         "connected": True,
+                        "provider": "LM Studio",
                         "base_url": _CACHED_BASE_URL,
                         "loaded_model": avail[0] if avail else None,
                         "loaded_models": avail[:1],
@@ -325,6 +384,7 @@ async def get_lmstudio_status() -> Dict[str, Any]:
             continue
     return {
         "connected": False,
+        "provider": None,
         "base_url": None,
         "loaded_model": None,
         "loaded_models": [],
@@ -364,6 +424,9 @@ async def _try_lmstudio_agentic(
     if not status.get("connected") or not status.get("loaded_model"):
         return None
     base_url = status["base_url"]
+    provider = status.get("provider") or "LM Studio"
+    cloud = _cloud_llm_config()
+    headers = _auth_headers(cloud["api_key"] if cloud else None)
     model_id = (
         preferred_model
         if (preferred_model and preferred_model in status.get("available_models", []))
@@ -418,7 +481,7 @@ async def _try_lmstudio_agentic(
                     payload["tools"] = AGENTIC_TOOLS
                     payload["tool_choice"] = "auto"
 
-                resp = await client.post(f"{base_url}/chat/completions", json=payload)
+                resp = await client.post(f"{base_url}/chat/completions", json=payload, headers=headers)
                 if resp.status_code != 200:
                     return None
                 choice = resp.json()["choices"][0]
@@ -459,7 +522,7 @@ async def _try_lmstudio_agentic(
                 if txt:
                     n = len(tool_trace)
                     suffix = f" · {n} tool{'s' if n != 1 else ''}" if n else ""
-                    return txt, f"LM Studio · {model_id}{suffix}", model_id, _dedupe_actions(collected_actions), tool_trace
+                    return txt, f"{provider} · {model_id}{suffix}", model_id, _dedupe_actions(collected_actions), tool_trace
                 return None
     except Exception:
         return None
@@ -477,6 +540,9 @@ async def _try_lmstudio_snapshot(
     if not status.get("connected") or not status.get("loaded_model"):
         return None
     base_url = status["base_url"]
+    provider = status.get("provider") or "LM Studio"
+    cloud = _cloud_llm_config()
+    headers = _auth_headers(cloud["api_key"] if cloud else None)
     model_id = (
         preferred_model
         if (preferred_model and preferred_model in status.get("available_models", []))
@@ -504,12 +570,13 @@ async def _try_lmstudio_snapshot(
             resp = await client.post(
                 f"{base_url}/chat/completions",
                 json={"model": model_id, "temperature": 0.2, "max_tokens": 1600, "messages": messages},
+                headers=headers,
             )
             if resp.status_code == 200:
                 raw = (resp.json()["choices"][0]["message"].get("content") or "").strip()
                 txt = _clean_llm_output(raw)
                 if txt:
-                    return txt, f"LM Studio · {model_id}", model_id
+                    return txt, f"{provider} · {model_id}", model_id
     except Exception:
         return None
     return None
