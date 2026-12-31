@@ -32,7 +32,7 @@ class FMIUnitRunner:
         for fmu_path in sorted(self.fmu_dir.glob("*.fmu")):
             try:
                 md = read_model_description(str(fmu_path))
-                if md.modelName == "EOReactorCSTR":
+                if md.modelName in ("EOReactorCSTR", "EthaneCrackerFurnace"):
                     continue
                 unzipdir = extract(str(fmu_path))
                 if md.coSimulation is None:
@@ -299,4 +299,139 @@ class EOReactorFMURunner:
             "native_fmus": self.loaded_fmus,
             "native_fmu_outputs": {"EOReactorCSTR": eo_out},
             "eo_reactor": eo_out,
+        }
+
+
+class EthaneCrackerFMURunner:
+    """Dedicated native FMI 2.0 runner for Lake Charles `EthaneCrackerFurnace.fmu`."""
+
+    def __init__(self, fmu_dir: str = "/app/fmus"):
+        self.fmu_dir = Path(fmu_dir)
+        self.fmpy_version = getattr(fmpy, "__version__", "0.3.x")
+        self.loaded_fmus: List[Dict[str, Any]] = []
+        self._slave: Optional[FMU2Slave] = None
+        self._vrs: Dict[str, int] = {}
+        self._discover()
+
+    def _discover(self):
+        fmu_path = self.fmu_dir / "EthaneCrackerFurnace.fmu"
+        if not fmu_path.exists():
+            return
+        try:
+            md = read_model_description(str(fmu_path))
+            unzipdir = extract(str(fmu_path))
+            slave = FMU2Slave(
+                guid=md.guid,
+                unzipDirectory=unzipdir,
+                modelIdentifier=md.coSimulation.modelIdentifier,
+                instanceName="EthaneCrackerFurnace",
+            )
+            slave.instantiate()
+            slave.setupExperiment(startTime=0.0)
+            slave.enterInitializationMode()
+            slave.exitInitializationMode()
+            self._vrs = {v.name: v.valueReference for v in md.modelVariables}
+            self._slave = slave
+            self.loaded_fmus.append(
+                {
+                    "name": md.modelName,
+                    "file": fmu_path.name,
+                    "fmi_version": md.fmiVersion,
+                    "variables": len(self._vrs),
+                    "native_binary": True,
+                }
+            )
+        except Exception as exc:
+            self.loaded_fmus.append({"file": fmu_path.name, "error": str(exc), "native_binary": False})
+
+    def reset(self):
+        if self._slave is not None:
+            try:
+                self._slave.reset()
+                self._slave.setupExperiment(startTime=0.0)
+                self._slave.enterInitializationMode()
+                self._slave.exitInitializationMode()
+            except Exception:
+                pass
+
+    def do_step(
+        self,
+        *,
+        current_time_s: float,
+        dt_s: float,
+        ethane_feed_t_h: float,
+        steam_ratio: float,
+        target_cot_c: float,
+        coke_factor: float,
+        decoke_active: bool,
+        ambient_temp_k: float,
+        online: bool,
+    ) -> Dict[str, Any]:
+        if self._slave is None:
+            return {
+                "fmpy_version": self.fmpy_version,
+                "native_fmus": self.loaded_fmus,
+                "cracker_furnace": {
+                    "mode": "fallback",
+                    "cot_c": 845.0,
+                    "tmt_c": 982.0,
+                    "tle_out_c": 368.0,
+                    "conversion_pct": 65.2,
+                    "fired_duty_mw": 248.0,
+                    "ethylene_t_h": 176.0,
+                    "creep_alarm": False,
+                },
+            }
+
+        vrs = self._vrs
+        self._slave.setReal(
+            [
+                vrs["ethane_feed_t_h"],
+                vrs["steam_ratio"],
+                vrs["target_cot_c"],
+                vrs["coke_factor"],
+                vrs["decoke_flag"],
+                vrs["ambient_temp_k"],
+                vrs["online_flag"],
+            ],
+            [
+                float(ethane_feed_t_h),
+                float(steam_ratio),
+                float(target_cot_c),
+                float(coke_factor),
+                1.0 if decoke_active else 0.0,
+                float(ambient_temp_k),
+                1.0 if online else 0.0,
+            ],
+        )
+        self._slave.doStep(
+            currentCommunicationPoint=float(current_time_s),
+            communicationStepSize=float(max(0.0, dt_s)),
+        )
+        cot_c, tmt_c, tle_c, conv, duty_mw, eth_th = self._slave.getReal(
+            [
+                vrs["cot_c"],
+                vrs["tmt_c"],
+                vrs["tle_out_c"],
+                vrs["conversion_pct"],
+                vrs["fired_duty_mw"],
+                vrs["ethylene_t_h"],
+            ]
+        )
+        out = {
+            "mode": "native-fmi2-fmu (EthaneCrackerFurnace.fmu)",
+            "online": online,
+            "cot_c": round(float(cot_c), 1),
+            "tmt_c": round(float(tmt_c), 1),
+            "tle_out_c": round(float(tle_c), 1),
+            "conversion_pct": round(float(conv), 1),
+            "fired_duty_mw": round(float(duty_mw), 1),
+            "ethylene_t_h": round(float(eth_th), 1),
+            "creep_alarm": float(tmt_c) >= 1075.0,
+        }
+        return {
+            "fmpy_version": self.fmpy_version,
+            "native_fmus": self.loaded_fmus,
+            "native_fmu_outputs": {"EthaneCrackerFurnace": out},
+            "cracker_furnace": out,
         }

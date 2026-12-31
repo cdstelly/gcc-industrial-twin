@@ -36,8 +36,10 @@ from fleet_manager import build_fleet_overview, execute_fleet_scenario, reset_fl
 from plant_chat import answer_plant_question, get_lmstudio_status
 from sim_clock import SimClock
 from sites.basf_geismar import BASFGeismarSite
+from sites.lake_charles_cracker import LakeCharlesCrackerSite
 from sites.motiva_port_arthur import MotivaPortArthurSite
 from sites.sabine_pass_lng import SabinePassLNGSite
+from sites.st_james_crude_hub import StJamesCrudeHubSite
 
 WARP_SPATIAL_URL = os.getenv("WARP_SPATIAL_URL", "http://warp-spatial:8091")
 OT_GATEWAY_URL = os.getenv("OT_GATEWAY_URL", "http://ot-gateway:8095")
@@ -62,7 +64,9 @@ class OrchestratorRuntime:
             sites=[
                 MotivaPortArthurSite(fmu_dir=FMU_DIR),
                 SabinePassLNGSite(),
+                LakeCharlesCrackerSite(fmu_dir=FMU_DIR),
                 BASFGeismarSite(fmu_dir=FMU_DIR),
+                StJamesCrudeHubSite(),
             ],
             default_site_id="motiva_port_arthur",
         )

@@ -774,25 +774,24 @@ def test_17_basf_geismar_verbund_fmu_toxic_plume_and_mcp():
 
 
 def test_18_gulf_coast_fleet_overview_regional_scenarios_and_mcp():
-    # 1. Verify GET /api/fleet/overview across all 3 Gulf Coast facilities
+    # 1. Verify GET /api/fleet/overview across all 5 Gulf Coast facilities
     ov = get_json(f"{BASE}/api/fleet/overview")
-    assert ov["site_count"] == 3
-    assert len(ov["corridors"]) == 3
+    assert ov["site_count"] == 5
+    assert len(ov["corridors"]) == 5
     assert len(ov["scenarios"]) == 4
-    assert ov["totals"]["facilities"] == 3
-    assert ov["totals"]["units"] == 59
-    assert ov["totals"]["skids"] == 10
-    assert ov["totals"]["skid_assets"] == 104
+    assert ov["totals"]["facilities"] == 5
+    assert ov["totals"]["units"] == 95
+    assert ov["totals"]["skids"] == 16
+    assert ov["totals"]["skid_assets"] == 164
 
-    # 2. Run Coordinated Gulf Coast ICS Cyber Campaign across all 3 facilities at once
-    cy = post_json(f"{BASE}/api/fleet/scenario", {"scenario_id": "fleet_coordinated_cyber"}, timeout=45)
+    # 2. Run Coordinated Gulf Coast ICS Cyber Campaign across all 5 facilities at once
+    cy = post_json(f"{BASE}/api/fleet/scenario", {"scenario_id": "fleet_coordinated_cyber"}, timeout=60)
     assert cy["active_event"]["id"] == "fleet_coordinated_cyber"
     assert cy["totals"]["highest_severity"] == "CRITICAL"
-    assert cy["totals"]["ids_alerts"] >= 3
+    assert cy["totals"]["ids_alerts"] >= 5
     by_id = {s["site_id"]: s for s in cy["sites"]}
-    assert by_id["motiva_port_arthur"]["status"] == "CRITICAL"
-    assert by_id["sabine_pass_lng"]["status"] == "CRITICAL"
-    assert by_id["basf_geismar"]["status"] == "CRITICAL"
+    for sid in ("motiva_port_arthur", "sabine_pass_lng", "lake_charles_cracker", "basf_geismar", "st_james_crude_hub"):
+        assert by_id[sid]["status"] == "CRITICAL", f"Expected {sid} CRITICAL, got {by_id[sid]}"
 
     # 3. Verify preserve_state=True enters BASF Geismar directly inside the active toxic Cl2 breach
     sw = post_json(f"{BASE}/api/sites/select", {"site_id": "basf_geismar", "preserve_state": True}, timeout=30)
@@ -801,15 +800,16 @@ def test_18_gulf_coast_fleet_overview_regional_scenarios_and_mcp():
     assert sw["state"]["plume"]["color_hex"] == "#84cc16"
 
     # 4. Run Cat-3 Gulf Hurricane Landfall -> 115+ mph coastal winds & marine shut-ins
-    hurr = post_json(f"{BASE}/api/fleet/scenario", {"scenario_id": "fleet_cat3_hurricane"}, timeout=45)
+    hurr = post_json(f"{BASE}/api/fleet/scenario", {"scenario_id": "fleet_cat3_hurricane"}, timeout=60)
     assert hurr["active_event"]["id"] == "fleet_cat3_hurricane"
     h_by = {s["site_id"]: s for s in hurr["sites"]}
     assert h_by["sabine_pass_lng"]["wind_mph"] >= 110.0
     assert "BERTH-1" in h_by["sabine_pass_lng"]["offline_units"]
     assert "BARGE-DOCK" in h_by["basf_geismar"]["offline_units"]
+    assert "DOCK-PLAINS" in h_by["st_james_crude_hub"]["offline_units"]
 
     # 5. Reset entire fleet cleanly & verify via /mcp fleet tool `run_fleet_scenario`
-    rst = post_json(f"{BASE}/api/fleet/reset", {}, timeout=30)
+    rst = post_json(f"{BASE}/api/fleet/reset", {}, timeout=45)
     assert rst["active_event"] is None
     assert rst["totals"]["ids_alerts"] == 0
 
@@ -836,8 +836,93 @@ def test_18_gulf_coast_fleet_overview_regional_scenarios_and_mcp():
         endpoint="/mcp",
     )
     mcp_ov = json.loads(mcp_res["result"]["content"][0]["text"])
-    assert mcp_ov["totals"]["facilities"] == 3
+    assert mcp_ov["totals"]["facilities"] == 5
     post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"}, timeout=30)
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
+
+
+def test_19_st_james_crude_hub_water_hammer_rttm_and_mcp():
+    sw = post_json(f"{BASE}/api/sites/select", {"site_id": "st_james_crude_hub"}, timeout=45)
+    assert sw["active_site_id"] == "st_james_crude_hub"
+    prof, st = sw["profile"], sw["state"]
+    assert len(prof["units"]) == 18
+    assert len(prof["geospatial"]["tanks"]) >= 12
+    assert st["hydraulics"]["converged"] is True
+    assert st["utilities"]["mass_closure_err_pct"] < 0.1
+    assert st["flow_unit"] == "BPCD"
+
+    skids = get_json(f"{BASE}/api/skids")
+    assert skids["count"] == 3 and skids["total_assets"] == 30
+    feeds = get_json(f"{BASE}/api/sensors/feeds")
+    for f in feeds["feeds"]:
+        if f["kind"].startswith("camera_"):
+            with urllib.request.urlopen(f"{UI}{f['video_url']}", timeout=10) as vr:
+                assert vr.status == 200 and len(vr.read()) > 80_000
+
+    # Joukowsky Water-Hammer MAOP Breach -> IDS-SJ-SURGE-001
+    wh = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "sj_water_hammer_attack", "reset_first": True}, timeout=30)
+    assert wh["unit_skids"]["LOCAP-48"]["summary"]["peak_press_bar"] >= 76.0
+    assert any(a["id"] == "IDS-SJ-SURGE-001" for a in wh["cyber_lab"]["ids"]["alerts"])
+
+    # Capline 40-in Rupture -> RTTM leak + dense VOC plume + IDS-SJ-LEAK-002
+    lk = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "sj_capline_leak_attack", "reset_first": True}, timeout=30)
+    assert lk["unit_skids"]["CAPLINE-PS"]["summary"]["leak_bpcd"] >= 50_000.0
+    assert lk["plume"]["buoyancy_mode"] == "dense_vapor"
+    assert any(a["id"] == "IDS-SJ-LEAK-002" for a in lk["cyber_lab"]["ids"]["alerts"])
+
+    clean = post_json(f"{BASE}/api/cyber/contain", {"reset_sim": True}, timeout=30)
+    assert clean["cyber_lab"]["ids"]["alert_count"] == 0
+    post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"}, timeout=30)
+
+    # Isolated /sites/st_james_crude_hub/mcp
+    init_sj, sid_sj = _mcp_rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "sj-v", "version": "1.0"}}, req_id=50, endpoint="/sites/st_james_crude_hub/mcp")
+    assert "result" in init_sj
+    urllib.request.urlopen(urllib.request.Request(f"{MCP}/sites/st_james_crude_hub/mcp", data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}).encode(), headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "mcp-session-id": sid_sj}, method="POST"), timeout=10).close()
+    sj_call, _ = _mcp_rpc("tools/call", {"name": "get_plant_overview", "arguments": {}}, session_id=sid_sj, req_id=51, endpoint="/sites/st_james_crude_hub/mcp")
+    assert json.loads(sj_call["result"]["content"][0]["text"])["site_id"] == "st_james_crude_hub"
+
+
+def test_20_lake_charles_cracker_fmu_ldpe_decomp_and_mcp():
+    sw = post_json(f"{BASE}/api/sites/select", {"site_id": "lake_charles_cracker"}, timeout=45)
+    assert sw["active_site_id"] == "lake_charles_cracker"
+    prof, st = sw["profile"], sw["state"]
+    assert len(prof["units"]) == 18
+    assert len(prof["geospatial"]["tanks"]) >= 30
+    assert st["hydraulics"]["converged"] is True
+    assert st["utilities"]["mass_closure_err_pct"] < 0.1
+    assert st["flow_unit"] == "t/h"
+    cr_fmu = st["fmu"].get("cracker_furnace") or {}
+    assert "EthaneCrackerFurnace.fmu" in cr_fmu.get("mode", "")
+    assert 940.0 <= cr_fmu["tmt_c"] <= 1030.0
+
+    skids = get_json(f"{BASE}/api/skids")
+    assert skids["count"] == 3 and skids["total_assets"] == 30
+    feeds = get_json(f"{BASE}/api/sensors/feeds")
+    for f in feeds["feeds"]:
+        if f["kind"].startswith("camera_"):
+            with urllib.request.urlopen(f"{UI}{f['video_url']}", timeout=10) as vr:
+                assert vr.status == 200 and len(vr.read()) > 80_000
+
+    # Radiant Furnace Tube Creep FMU Attack -> TMT >= 1075 C + IDS-LC-TMT-001
+    cr = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "lc_furnace_creep_attack", "reset_first": True}, timeout=30)
+    assert cr["unit_skids"]["CRACKER-FURN"]["summary"]["tmt_c"] >= 1075.0
+    assert any(a["id"] == "IDS-LC-TMT-001" for a in cr["cyber_lab"]["ids"]["alerts"])
+
+    # 2,600-Bar LDPE Decomp Event -> IDS-LC-LDPE-003
+    ld = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "lc_ldpe_decomp_attack", "reset_first": True}, timeout=30)
+    assert ld["unit_skids"]["LDPE-1"]["summary"]["decomp_alarm"] is True
+    assert any(a["id"] == "IDS-LC-LDPE-003" for a in ld["cyber_lab"]["ids"]["alerts"])
+
+    clean = post_json(f"{BASE}/api/cyber/contain", {"reset_sim": True}, timeout=30)
+    assert clean["cyber_lab"]["ids"]["alert_count"] == 0
+    post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"}, timeout=30)
+
+    # Isolated /sites/lake_charles_cracker/mcp
+    init_lc, sid_lc = _mcp_rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "lc-v", "version": "1.0"}}, req_id=60, endpoint="/sites/lake_charles_cracker/mcp")
+    assert "result" in init_lc
+    urllib.request.urlopen(urllib.request.Request(f"{MCP}/sites/lake_charles_cracker/mcp", data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}).encode(), headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "mcp-session-id": sid_lc}, method="POST"), timeout=10).close()
+    lc_call, _ = _mcp_rpc("tools/call", {"name": "get_plant_overview", "arguments": {}}, session_id=sid_lc, req_id=61, endpoint="/sites/lake_charles_cracker/mcp")
+    assert json.loads(lc_call["result"]["content"][0]["text"])["site_id"] == "lake_charles_cracker"
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
 
 
@@ -861,6 +946,8 @@ if __name__ == "__main__":
         test_16_per_site_mcp_endpoints_and_cross_site_comparison,
         test_17_basf_geismar_verbund_fmu_toxic_plume_and_mcp,
         test_18_gulf_coast_fleet_overview_regional_scenarios_and_mcp,
+        test_19_st_james_crude_hub_water_hammer_rttm_and_mcp,
+        test_20_lake_charles_cracker_fmu_ldpe_decomp_and_mcp,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)

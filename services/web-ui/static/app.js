@@ -1742,9 +1742,11 @@ function renderGulfCoastMap(data) {
   const py = (lat) => (((30.55 - lat) / 1.35) * 196 + 18).toFixed(1);
 
   const labelOffsets = {
-    motiva_port_arthur: { dx: 16, dy: -26, anchor: "start" },
-    sabine_pass_lng: { dx: 18, dy: 24, anchor: "start" },
+    motiva_port_arthur: { dx: -16, dy: -22, anchor: "end" },
+    sabine_pass_lng: { dx: 16, dy: 24, anchor: "start" },
+    lake_charles_cracker: { dx: 0, dy: -28, anchor: "middle" },
     basf_geismar: { dx: -18, dy: -16, anchor: "end" },
+    st_james_crude_hub: { dx: 16, dy: 20, anchor: "start" },
   };
 
   const corridorSvg = (data.corridors || []).map((c) => {
@@ -1754,7 +1756,7 @@ function renderGulfCoastMap(data) {
     const x1 = Number(px(a.lon)), y1 = Number(py(a.lat));
     const x2 = Number(px(b.lon)), y2 = Number(py(b.lat));
     const mx = (x1 + x2) / 2;
-    const my = (y1 + y2) / 2 + (c.id === "corridor_giww_barge" ? 56 : (c.id === "corridor_tx_la_gas" ? -56 : 0));
+    const my = (y1 + y2) / 2 + (c.id === "corridor_giww_barge" ? 54 : (c.id === "corridor_tx_la_gas" ? -30 : 0));
     const d = `M ${x1} ${y1} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${x2} ${y2}`;
     const lx = (0.25 * x1 + 0.5 * mx + 0.25 * x2).toFixed(1);
     const ly = (0.25 * y1 + 0.5 * my + 0.25 * y2 + (c.id === "corridor_giww_barge" ? 13 : -7)).toFixed(1);
@@ -1812,7 +1814,7 @@ function renderGulfCoastMap(data) {
       <path d="M 656 10 Q 674 42 692 70 Q 726 98 764 114 Q 802 142 824 190" fill="none" stroke="rgba(34,211,238,0.45)" stroke-width="2.6" />
       <!-- Geographic Context Labels -->
       <text x="64" y="34" fill="#64748b" font-size="10" font-weight="700" letter-spacing="0.14em">TEXAS</text>
-      <text x="380" y="34" fill="#64748b" font-size="10" font-weight="700" letter-spacing="0.14em">LOUISIANA</text>
+      <text x="488" y="24" fill="#64748b" font-size="10" font-weight="700" letter-spacing="0.14em">LOUISIANA</text>
       <text x="722" y="42" fill="#38bdf8" font-size="9" opacity="0.65" font-family="ui-monospace,Menlo,monospace">Mississippi River Corridor</text>
       <text x="410" y="212" fill="#38bdf8" font-size="11" font-weight="700" opacity="0.45" letter-spacing="0.22em" text-anchor="middle">GULF OF MEXICO</text>
       <text x="36" y="220" fill="#475569" font-size="9" font-family="ui-monospace,Menlo,monospace">29.2°N – 30.6°N · 94.6°W – 90.2°W · Click any facility pin to enter live 3D Digital Twin</text>

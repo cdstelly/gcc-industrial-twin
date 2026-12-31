@@ -19,28 +19,46 @@ FLEET_CORRIDORS: List[Dict[str, Any]] = [
         "id": "corridor_sabine_neches",
         "from_site": "motiva_port_arthur",
         "to_site": "sabine_pass_lng",
-        "label": "Sabine-Neches Waterway & NGPL Spine",
+        "label": "Sabine-Neches Waterway",
         "distance_km": 28,
-        "commodities": "Marine Export Channel · Feed Gas · Crude Tankers",
+        "commodities": "Marine Export Channel · Feed Gas",
         "color": "#38bdf8",
     },
     {
+        "id": "corridor_bayou_bridge_w",
+        "from_site": "motiva_port_arthur",
+        "to_site": "lake_charles_cracker",
+        "label": "Bayou Bridge Ph1 & Ethane",
+        "distance_km": 78,
+        "commodities": "24-in Crude · Mont Belvieu Ethane",
+        "color": "#f59e0b",
+    },
+    {
         "id": "corridor_tx_la_gas",
-        "from_site": "sabine_pass_lng",
+        "from_site": "lake_charles_cracker",
         "to_site": "basf_geismar",
-        "label": "TX–LA Interstate Gas & Olefin Corridor",
-        "distance_km": 285,
-        "commodities": "Natural Gas · Ethylene · Syngas Feedstocks",
+        "label": "Gulf Coast Ethylene & Gas Spine",
+        "distance_km": 220,
+        "commodities": "Merchant Ethylene · Natural Gas",
         "color": "#a855f7",
     },
     {
         "id": "corridor_giww_barge",
-        "from_site": "motiva_port_arthur",
-        "to_site": "basf_geismar",
-        "label": "Gulf Intracoastal Waterway (GIWW) Barge Link",
-        "distance_km": 305,
-        "commodities": "Refined Products · MDI / Glycols · Inland Tank Barges",
+        "from_site": "lake_charles_cracker",
+        "to_site": "st_james_crude_hub",
+        "label": "Bayou Bridge 24-in Crude Mainline",
+        "distance_km": 240,
+        "commodities": "480k bpd Crude · GIWW Barges",
         "color": "#10b981",
+    },
+    {
+        "id": "corridor_mississippi",
+        "from_site": "basf_geismar",
+        "to_site": "st_james_crude_hub",
+        "label": "Mississippi River Corridor",
+        "distance_km": 26,
+        "commodities": "Deepwater Tankers & Chemical Barges",
+        "color": "#22d3ee",
     },
 ]
 
@@ -176,6 +194,26 @@ def _site_headline_metrics(site_id: str, st: Dict[str, Any]) -> Dict[str, Any]:
             "secondary_kpi_label": "EO FMU / Cl₂",
             "secondary_kpi_value": f"{eo.get('reactor_temp_c', 241)} °C · {ph.get('cl2_ppm', 0.04)} ppm",
             "accent_color": "#84cc16",
+        }
+    if site_id == "st_james_crude_hub":
+        loc = (skids.get("LOCAP-48") or {}).get("summary") or {}
+        cap = (skids.get("CAPLINE-PS") or {}).get("summary") or {}
+        return {
+            "primary_kpi_label": "Hub Receipt",
+            "primary_kpi_value": f"{int(ut.get('total_receipt_bpcd', 1900000)):,} BPCD",
+            "secondary_kpi_label": "LOCAP P / RTTM",
+            "secondary_kpi_value": f"{loc.get('peak_press_bar', 44)} bar · Δ{int(cap.get('leak_bpcd', 0)):,}",
+            "accent_color": "#10b981",
+        }
+    if site_id == "lake_charles_cracker":
+        cr = fmu.get("cracker_furnace") or (skids.get("CRACKER-FURN") or {}).get("summary") or {}
+        ld = (skids.get("LDPE-1") or {}).get("summary") or {}
+        return {
+            "primary_kpi_label": "Ethylene Output",
+            "primary_kpi_value": f"{ut.get('ethylene_mtyr', 1.54)} Mt/yr ({ut.get('ethylene_prod_th', 176)} t/h)",
+            "secondary_kpi_label": "FMU TMT / LDPE",
+            "secondary_kpi_value": f"{cr.get('tmt_c', 982)} °C · {int(ld.get('press_bar', 2600)):,} b",
+            "accent_color": "#c084fc",
         }
     return {
         "primary_kpi_label": "Throughput",
@@ -326,7 +364,9 @@ async def execute_fleet_scenario(rt: Any, cache_dir: Path, scenario_id: str) -> 
 
         motiva = sites_map.get("motiva_port_arthur")
         sabine = sites_map.get("sabine_pass_lng")
+        cracker = sites_map.get("lake_charles_cracker")
         basf = sites_map.get("basf_geismar")
+        stjames = sites_map.get("st_james_crude_hub")
 
         if scenario_id == "fleet_cat3_hurricane":
             if motiva:
@@ -337,10 +377,18 @@ async def execute_fleet_scenario(rt: Any, cache_dir: Path, scenario_id: str) -> 
                 sabine.apply_controls({"set_unit_offline": {"BERTH-1": True, "BERTH-2": True}, "berth_loading_m3h": 0.0})
                 rt.site_overrides["sabine_pass_lng"] = {"wind_mph": 118.0, "wind_dir_deg": 115.0, "flare_mscfh": 95.0}
                 sabine.step(8.0 * 3600.0, 12, 8.0 * 3600.0, 118.0, 115.0, 95.0)
+            if cracker:
+                cracker.apply_controls({"set_unit_offline": {"RAIL-EXPORT-LC": True}, "ethane_feed_th": 155.0})
+                rt.site_overrides["lake_charles_cracker"] = {"wind_mph": 108.0, "wind_dir_deg": 125.0, "flare_mscfh": 85.0}
+                cracker.step(8.0 * 3600.0, 12, 8.0 * 3600.0, 108.0, 125.0, 85.0)
             if basf:
                 basf.apply_controls({"set_unit_offline": {"BARGE-DOCK": True}, "barge_rail_export_th": 45.0})
                 rt.site_overrides["basf_geismar"] = {"wind_mph": 95.0, "wind_dir_deg": 130.0, "flare_mscfh": 75.0}
                 basf.step(8.0 * 3600.0, 12, 8.0 * 3600.0, 95.0, 130.0, 75.0)
+            if stjames:
+                stjames.apply_controls({"set_unit_offline": {"DOCK-PLAINS": True, "DOCK-NUSTAR-1": True}, "marine_dispatch_bpcd": 600000})
+                rt.site_overrides["st_james_crude_hub"] = {"wind_mph": 98.0, "wind_dir_deg": 135.0, "flare_mscfh": 65.0}
+                stjames.step(8.0 * 3600.0, 12, 8.0 * 3600.0, 98.0, 135.0, 65.0)
 
         elif scenario_id == "fleet_pipeline_cut":
             if motiva:
@@ -349,9 +397,15 @@ async def execute_fleet_scenario(rt: Any, cache_dir: Path, scenario_id: str) -> 
             if sabine:
                 sabine.apply_controls({"feed_gas_mmscfd": 1800.0, "set_offline": "TRAIN-5"})
                 sabine.step(6.0 * 3600.0, 10, 6.0 * 3600.0, None, None, None)
+            if cracker:
+                cracker.apply_controls({"ethane_feed_th": 115.0, "set_offline": "LDPE-1"})
+                cracker.step(6.0 * 3600.0, 10, 6.0 * 3600.0, None, None, None)
             if basf:
                 basf.apply_controls({"ethylene_feed_th": 16.0, "set_offline": "SYNGAS-AL"})
                 basf.step(6.0 * 3600.0, 10, 6.0 * 3600.0, None, None, None)
+            if stjames:
+                stjames.apply_controls({"set_offline": "BAYOU-BRIDGE", "bayou_bridge_bpcd": 0.0})
+                stjames.step(6.0 * 3600.0, 10, 6.0 * 3600.0, None, None, None)
 
         elif scenario_id == "fleet_coordinated_cyber":
             if motiva:
@@ -371,14 +425,22 @@ async def execute_fleet_scenario(rt: Any, cache_dir: Path, scenario_id: str) -> 
                 sabine.apply_skid_controls("BERTH-1", {"esd701_armed": False, "surge_hammer_bar": 4.8, "fv701_pos_pct": 96.0})
                 rt.site_overrides["sabine_pass_lng"] = {"wind_mph": 16.0, "wind_dir_deg": 160.0, "flare_mscfh": 90.0}
                 sabine.step(600.0, 6, 600.0, 16.0, 160.0, 90.0)
+            if cracker:
+                cracker.apply_skid_controls("CRACKER-FURN", {"fv1401_steam_ratio": 0.12, "fv1402_cot_sp_c": 892.0, "coke_factor": 0.45})
+                rt.site_overrides["lake_charles_cracker"] = {"wind_mph": 12.0, "wind_dir_deg": 155.0, "flare_mscfh": 140.0}
+                cracker.step(360.0, 10, 360.0, 12.0, 155.0, 140.0)
             if basf:
                 basf.apply_skid_controls("PHOSGENE-1", {"p901a_naoh_running": False, "p901b_naoh_standby": False, "scrubber_leak_active": True})
                 rt.site_overrides["basf_geismar"] = {"wind_mph": 11.0, "wind_dir_deg": 145.0, "flare_mscfh": 120.0}
                 basf.step(480.0, 8, 480.0, 11.0, 145.0, 120.0)
+            if stjames:
+                stjames.apply_skid_controls("LOCAP-48", {"surge_relief_auto": False, "rapid_slam_active": True, "mov1101_pos_pct": 8.0, "p1101_speed_pct": 104.0})
+                rt.site_overrides["st_james_crude_hub"] = {"wind_mph": 11.0, "wind_dir_deg": 150.0, "flare_mscfh": 95.0}
+                stjames.step(300.0, 6, 300.0, 11.0, 150.0, 95.0)
 
         elif scenario_id == "fleet_heat_dome":
             if motiva and motiva.plant is not None:
-                motiva.plant.ambient_temp_k = 314.15  # 41 C / 106 F
+                motiva.plant.ambient_temp_k = 314.15
                 motiva.weather["ambient_temp_k"] = 314.15
                 motiva.apply_controls({"hx_fouling_factor": 0.42})
                 motiva.step(3600.0, 8, 3600.0, None, None, None)
@@ -388,6 +450,11 @@ async def execute_fleet_scenario(rt: Any, cache_dir: Path, scenario_id: str) -> 
                 sabine.apply_skid_controls("BOG-1", {"k601a_running": False, "rollover_active": True, "pv601_pos_pct": 18.0})
                 rt.site_overrides["sabine_pass_lng"] = {"wind_mph": 8.0, "wind_dir_deg": 175.0, "flare_mscfh": 125.0}
                 sabine.step(900.0, 6, 900.0, 8.0, 175.0, 125.0)
+            if cracker and cracker.plant is not None:
+                cracker.plant.ambient_temp_k = 314.15
+                cracker.weather["ambient_temp_k"] = 314.15
+                cracker.apply_skid_controls("C2-SPLITTER", {"k1501_c2_refrig_run": False})
+                cracker.step(600.0, 6, 600.0, None, None, None)
             if basf and basf.plant is not None:
                 basf.plant.ambient_temp_k = 314.15
                 basf.weather["ambient_temp_k"] = 314.15
@@ -395,6 +462,11 @@ async def execute_fleet_scenario(rt: Any, cache_dir: Path, scenario_id: str) -> 
                 basf.apply_skid_controls("CW-CHEM-1", {"p1001a_running": False, "pv1001_pos_pct": 18.0})
                 basf.apply_skid_controls("EO-EG-1", {"tv801_coolant_pos_pct": 22.0, "fv801_o2_mol_pct": 9.8})
                 basf.step(600.0, 12, 600.0, None, None, None)
+            if stjames and stjames.plant is not None:
+                stjames.plant.ambient_temp_k = 314.15
+                stjames.weather["ambient_temp_k"] = 314.15
+                stjames.apply_skid_controls("DOCK-PLAINS", {"vru1301_running": False})
+                stjames.step(600.0, 6, 600.0, None, None, None)
 
         # Sync active HUD site's overrides & Warp plume so the 3D scene matches immediately
         act_ov = rt.site_overrides.get(rt.registry.active_site_id) or {}
