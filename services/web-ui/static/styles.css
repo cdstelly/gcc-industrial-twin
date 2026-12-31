@@ -230,6 +230,7 @@ html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: 
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.65);
 }
 .chat-drawer.compact-bottom { height: 335px; }
+.chat-drawer.docked-right { right: 10px; top: var(--topbar-bottom); bottom: 10px; width: 326px; height: auto; max-height: none; z-index: 34; }
 
 .skid-modal {
   position: fixed; left: 296px; right: 346px; top: calc(var(--topbar-bottom) + 42px); z-index: 28;

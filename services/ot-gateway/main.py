@@ -136,6 +136,7 @@ def get_ids():
 @app.post("/spoof")
 def set_spoof(req: SpoofPatch):
     if not req.active:
+        was_active = bool(spoof_state.get("active"))
         spoof_state.update(
             {
                 "active": False,
@@ -147,16 +148,17 @@ def set_spoof(req: SpoofPatch):
             }
         )
         gateway_status["spoof_active"] = False
-        audit_log.append(
-            {
-                "ts": round(time.time(), 3),
-                "protocol": "ids",
-                "applied": True,
-                "detail": "FDI sensor spoof cleared — OT registers restored to true physics",
-                "controls_patch": {},
-                "clock_patch": {},
-            }
-        )
+        if was_active:
+            audit_log.append(
+                {
+                    "ts": round(time.time(), 3),
+                    "protocol": "ids",
+                    "applied": True,
+                    "detail": "FDI sensor spoof cleared — OT registers restored to true physics",
+                    "controls_patch": {},
+                    "clock_patch": {},
+                }
+            )
         return {"ok": True, "spoof": spoof_state}
 
     tag = req.tag or "CrudeZoneFillPct"

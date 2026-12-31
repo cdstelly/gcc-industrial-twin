@@ -361,7 +361,7 @@ async def _try_lmstudio_agentic(
                 "CoolProp IAPWS-95 steam, native FMPy VPS5HeaterCDU FMU, NVIDIA Warp 1.20 3D flare plume, "
                 "bi-directional OPC-UA/Modbus audit, 182 OSM storage tanks, and 6 spatial camera/FLIR feeds).\n"
                 "Rules:\n"
-                "- ALWAYS call the appropriate live tool(s) before answering numeric/status questions — never guess numbers.\n"
+                "- ALWAYS call the appropriate live tool(s) before answering numeric/status questions — never guess numbers. When multiple tools are needed, call them together in ONE parallel turn.\n"
                 "- Call `open_camera_view` ONLY when the operator explicitly asks to open/show a camera or live feed.\n"
                 "- Call `run_whatif_simulation` when the operator asks to run a what-if, trip/restore a unit, or advance SimClock.\n"
                 "- Format answers cleanly in GitHub-Flavored Markdown (tables, bold metrics, short bullets). Use plain Unicode symbols (Δ, °F, µs) instead of LaTeX $...$ notation."
@@ -379,12 +379,12 @@ async def _try_lmstudio_agentic(
     tool_trace: List[Dict[str, Any]] = []
 
     try:
-        async with httpx.AsyncClient(timeout=75.0) as client:
+        async with httpx.AsyncClient(timeout=90.0) as client:
             for round_idx in range(MAX_TOOL_ROUNDS):
                 payload: Dict[str, Any] = {
                     "model": model_id,
                     "temperature": 0.15,
-                    "max_tokens": 1600,
+                    "max_tokens": 1200,
                     "messages": messages,
                 }
                 # Offer tools on rounds 0..MAX-2; on the final round force a text synthesis

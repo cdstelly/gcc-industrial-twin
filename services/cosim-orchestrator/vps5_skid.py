@@ -305,7 +305,7 @@ class VPS5EquipmentSkid:
                 "status": "ALARM" if pump_cav_alarm else ("RUN" if (vps5_online and spd_a > 0.05) else "STOP"),
                 "alarm": pump_cav_alarm,
                 "alarm_reason": "Dead-Head / Low NPSH Cavitation" if pump_cav_alarm else "",
-                "primary": f"{round(disch_bar, 1)} bar · {pump_vib_a} mm/s",
+                "primary": f"{disch_bar:.1f}b · {pump_vib_a:.1f}mm/s",
                 "metrics": {
                     "speed_pct": round(self.p101a_speed_pct, 1),
                     "suction_bar": suction_bar,
@@ -360,7 +360,7 @@ class VPS5EquipmentSkid:
                 "status": "RUN" if skid_online else "IDLE",
                 "alarm": False,
                 "alarm_reason": "",
-                "primary": f"{_f(t_e101_out_k)}°F · {q_e101_mw:.1f} MW",
+                "primary": f"{_f(t_e101_out_k):.0f}°F · {q_e101_mw:.0f}MW",
                 "metrics": {
                     "t_in_f": _f(t_in_k),
                     "t_out_f": _f(t_e101_out_k),
@@ -377,7 +377,7 @@ class VPS5EquipmentSkid:
                 "status": "ALARM" if e102_fouled_alarm else ("RUN" if skid_online else "IDLE"),
                 "alarm": e102_fouled_alarm,
                 "alarm_reason": f"Severe Fouling (Rf={self.e102_fouling_rf:.4f} m²K/W)" if e102_fouled_alarm else "",
-                "primary": f"{_f(t_e102_out_k)}°F · {q_e102_mw:.1f} MW",
+                "primary": f"{_f(t_e102_out_k):.0f}°F · {q_e102_mw:.0f}MW",
                 "metrics": {
                     "t_in_f": _f(t_e101_out_k),
                     "t_out_f": _f(t_e102_out_k),
@@ -412,7 +412,7 @@ class VPS5EquipmentSkid:
                 "status": "ALARM" if h101_coking else ("RUN" if skid_online else "COOLDOWN"),
                 "alarm": h101_coking,
                 "alarm_reason": f"Tube-Skin Coking Risk ({h101_skin_f}°F)" if h101_coking else "",
-                "primary": f"Skin {h101_skin_f}°F · {duty_mw:.0f} MW",
+                "primary": f"{h101_skin_f:.0f}°F · {duty_mw:.0f}MW",
                 "metrics": {
                     "inlet_f": _f(t_e102_out_k),
                     "coil_out_f": heater_fmu.get("coil_out_f", 684.0),
@@ -429,7 +429,7 @@ class VPS5EquipmentSkid:
                 "status": "ALARM" if psv_lifted else ("RUN" if skid_online else "HOLD"),
                 "alarm": psv_lifted,
                 "alarm_reason": f"Overhead Overpressure ({ovhd_press_bar:.2f} bar)" if psv_lifted else "",
-                "primary": f"{ovhd_press_bar:.2f} bar · {_f(cdu_temp_k)}°F",
+                "primary": f"{ovhd_press_bar:.2f}b · {_f(cdu_temp_k):.0f}°F",
                 "metrics": {
                     "overhead_press_bar": round(ovhd_press_bar, 2),
                     "overhead_press_psig": round((ovhd_press_bar - 1.01325) * 14.5038, 1),
@@ -446,7 +446,7 @@ class VPS5EquipmentSkid:
                 "status": "RUN" if skid_online else "IDLE",
                 "alarm": False,
                 "alarm_reason": "",
-                "primary": f"{cond_duty_mw:.1f} MW · ε {e104_eps}",
+                "primary": f"{cond_duty_mw:.0f}MW · ε{e104_eps:.2f}",
                 "metrics": {"duty_mw": cond_duty_mw, "effectiveness": e104_eps},
             },
             {
@@ -490,7 +490,7 @@ class VPS5EquipmentSkid:
                     if k101_in_surge
                     else (f"Approaching Surge Line (Margin {surge_margin_pct}%)" if k101_near_surge else "")
                 ),
-                "primary": f"Margin {surge_margin_pct:+.1f}% · {k101_vib_mms} mm/s",
+                "primary": f"{surge_margin_pct:+.1f}% · {k101_vib_mms:.1f}mm/s",
                 "metrics": {
                     "suction_acfm": round(suction_acfm, 0),
                     "surge_limit_acfm": round(surge_limit_acfm, 0),

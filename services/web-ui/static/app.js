@@ -424,9 +424,10 @@ function renderCyberLab(cyber) {
     if (!evs.length) {
       audEl.innerHTML = `<div class="note-box">No external OT writes audited yet.</div>`;
     } else {
-      audEl.innerHTML = evs.map((e) =>
-        `<div class="audit-row"><span class="audit-proto">[${String(e.protocol || "ot").toUpperCase()}]</span> ${e.detail}</div>`
-      ).join("");
+      audEl.innerHTML = evs.map((e) => {
+        const tsStr = e.ts ? new Date(e.ts * 1000).toTimeString().slice(0, 8) : "";
+        return `<div class="audit-row"><span class="audit-proto">[${String(e.protocol || "ot").toUpperCase()}${tsStr ? " " + tsStr : ""}]</span> ${e.detail}</div>`;
+      }).join("");
     }
   }
 
@@ -457,16 +458,19 @@ function layoutFloatingModals() {
   const cam = document.getElementById("camera-modal");
   const chat = document.getElementById("chat-drawer");
   const insp = document.getElementById("inspector-card");
+  const skid = document.getElementById("skid-modal");
   if (!cam || !chat) return;
   const camOpen = cam.style.display !== "none";
   const chatOpen = chat.style.display !== "none";
+  const skidOpen = Boolean(skid && skid.style.display !== "none");
   const narrow = window.innerWidth < 1500;
-  // Prevent horizontal collision: when both are open on <=1499px viewports, dock camera top-left and shrink chat height slightly
-  const stack = camOpen && chatOpen && narrow && !cam.dataset.userDragged;
+  // When Skid P&ID is open in the center, dock Chat cleanly onto the right rail (0px overlap with P&ID or sliders!)
+  const dockChatRight = chatOpen && skidOpen && narrow;
+  chat.classList.toggle("docked-right", dockChatRight);
+  const stack = camOpen && chatOpen && narrow && !dockChatRight && !cam.dataset.userDragged;
   cam.classList.toggle("stacked-top", stack);
   chat.classList.toggle("compact-bottom", stack);
   if (insp) {
-    // Keep floating inspector clear of a top-docked camera modal
     insp.classList.toggle("below-cam", stack);
   }
 }
@@ -622,6 +626,7 @@ function openSkidModal(tag = null) {
   const el = document.getElementById("skid-modal");
   if (!el) return;
   el.style.display = "block";
+  layoutFloatingModals();
   renderSkidModal(state.live?.vps5_skid);
 }
 
@@ -721,6 +726,15 @@ function renderSkidModal(skid) {
   }
 
   const ctrl = skid.controls || {};
+  const syncSliderVal = (id, val) => {
+    const sl = document.getElementById(id);
+    if (sl && document.activeElement !== sl && val != null) sl.value = String(val);
+  };
+  syncSliderVal("sk-sl-fv101", Math.round(ctrl.fv101_pos_pct ?? 74));
+  syncSliderVal("sk-sl-e102", Number(ctrl.e102_fouling_rf ?? 0.00035));
+  syncSliderVal("sk-sl-pv102", Math.round(ctrl.pv102_pos_pct ?? 62));
+  syncSliderVal("sk-sl-fv301", Math.round(ctrl.fv301_pos_pct ?? 28));
+  syncSliderVal("sk-sl-k101", Math.round(ctrl.k101_discharge_throttle_pct ?? 100));
   document.getElementById("sk-lbl-fv101").textContent = `${Math.round(ctrl.fv101_pos_pct ?? 74)}%`;
   document.getElementById("sk-lbl-e102").textContent = Number(ctrl.e102_fouling_rf ?? 0.00035).toFixed(5);
   document.getElementById("sk-lbl-pv102").textContent = `${Math.round(ctrl.pv102_pos_pct ?? 62)}%`;
@@ -858,6 +872,10 @@ async function postJson(url, body, dedupeKey = null) {
     body: JSON.stringify(body),
     signal,
   });
+  if (!r.ok) {
+    const bodyTxt = await r.text().catch(() => "");
+    throw new Error(`HTTP ${r.status} ${r.statusText}${bodyTxt && !bodyTxt.trim().startsWith("<") ? " — " + bodyTxt.slice(0, 160) : ""}`);
+  }
   return r.json();
 }
 
@@ -1309,10 +1327,11 @@ function wireUI() {
     const el = document.getElementById("skid-modal");
     if (!el) return;
     if (el.style.display === "none") openSkidModal();
-    else el.style.display = "none";
+    else { el.style.display = "none"; layoutFloatingModals(); }
   });
   document.getElementById("btn-close-skid")?.addEventListener("click", () => {
     document.getElementById("skid-modal").style.display = "none";
+    layoutFloatingModals();
   });
   const sendSkidPatch = async (patch) => {
     const st = await postJson("/api/skid/vps5/controls", patch, "skid");
