@@ -675,8 +675,101 @@ def test_16_per_site_mcp_endpoints_and_cross_site_comparison():
         endpoint="/mcp",
     )
     fl_comp = json.loads(fl_call["result"]["content"][0]["text"])
-    assert fl_comp["site_count"] >= 2
-    assert {s["site_id"] for s in fl_comp["sites"]} >= {"motiva_port_arthur", "sabine_pass_lng"}
+    assert fl_comp["site_count"] >= 3
+    assert {s["site_id"] for s in fl_comp["sites"]} >= {"motiva_port_arthur", "sabine_pass_lng", "basf_geismar"}
+
+
+def test_17_basf_geismar_verbund_fmu_toxic_plume_and_mcp():
+    # 1. Hot-switch active site to BASF Geismar, LA Verbund Complex
+    sw = post_json(f"{BASE}/api/sites/select", {"site_id": "basf_geismar"}, timeout=45)
+    assert sw["active_site_id"] == "basf_geismar"
+    prof = sw["profile"]
+    st = sw["state"]
+    assert prof["site_id"] == "basf_geismar"
+    assert len(prof["units"]) == 21
+    assert len(prof["geospatial"]["tanks"]) >= 20
+    assert st["flow_unit"] == "t/h"
+    assert st["volume_unit"] == "m³"
+    assert st["hydraulics"]["converged"] is True
+    assert st["utilities"]["mass_closure_err_pct"] < 0.1, f"Bad mass closure: {st['utilities']}"
+    for zkey, zb in st["zone_balances"].items():
+        assert zb["tank_count"] >= 10, f"Zone {zkey} underpopulated: {zb}"
+    assert st["thermo"]["eo_rho_kg_m3"] > 700.0
+    assert st["thermo"]["aniline_rho_kg_m3"] > 900.0
+    eo_fmu = st["fmu"].get("eo_reactor") or {}
+    assert "EOReactorCSTR.fmu" in eo_fmu.get("mode", "")
+    assert 235.0 <= eo_fmu["reactor_temp_c"] <= 252.0, f"Expected nominal R-801 ~242C, got {eo_fmu}"
+
+    # 2. Verify OpenUSD SimReady export & 3 Tier-2 chemical skids (30 DEXPI assets)
+    skids = get_json(f"{BASE}/api/skids")
+    assert skids["count"] == 3
+    assert skids["total_assets"] == 30
+    assert set(skids["order"]) == {"EO-EG-1", "PHOSGENE-1", "CW-CHEM-1"}
+    with urllib.request.urlopen(f"{BASE}/api/plant/openusd", timeout=15) as resp:
+        usda = resp.read().decode("utf-8")
+    assert "BASF Geismar Integrated Verbund Complex" in usda
+    assert 'custom string simready:flowUnit = "t/h"' in usda
+    assert 'custom string dexpi:tag = "R-801"' in usda
+    assert 'custom string dexpi:tag = "SCRUB-901"' in usda
+
+    # 3. Verify 4 BASF Nano Banana 5s MP4 camera loops & site-driven hud_strip
+    feeds = get_json(f"{BASE}/api/sensors/feeds")
+    assert feeds["count"] == 6
+    for f in feeds["feeds"]:
+        if f["kind"].startswith("camera_"):
+            assert f.get("hud_strip"), f"Missing site-driven hud_strip on {f['id']}"
+            with urllib.request.urlopen(f"{UI}{f['video_url']}", timeout=10) as vr:
+                assert vr.status == 200
+                assert len(vr.read()) > 80_000
+
+    # 4. Verify compiled C FMI 2.0 EOReactorCSTR.fmu Arrhenius Thermal Runaway Drill -> IDS-BASF-EO-001
+    runaway = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "basf_eo_runaway_attack", "reset_first": True}, timeout=30)
+    eo_sum = runaway["unit_skids"]["EO-EG-1"]["summary"]
+    assert eo_sum["reactor_temp_c"] >= 278.0, f"Expected EO FMU Arrhenius runaway >=278C, got {eo_sum}"
+    assert eo_sum["runaway_alarm"] is True
+    assert any(a["id"] == "IDS-BASF-EO-001" and a["severity"] == "CRITICAL" for a in runaway["cyber_lab"]["ids"]["alerts"])
+
+    # 5. Verify PHOSGENE-1 Caustic Scrubber Breach -> Dense Yellow-Green Cl2/COCl2 Plume & IDS-BASF-CL2-002
+    cl2 = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "basf_cl2_scrubber_leak", "reset_first": True}, timeout=30)
+    assert cl2["plume"]["buoyancy_mode"] == "dense_vapor"
+    assert cl2["plume"]["color_hex"] == "#84cc16"
+    assert "Cl2" in cl2["plume"]["species"]
+    assert cl2["plume"]["erpg2_ppm"] == 3.0
+    assert cl2["unit_skids"]["PHOSGENE-1"]["summary"]["cl2_ppm"] >= 3.0
+    assert any(a["id"] == "IDS-BASF-CL2-002" and a["severity"] == "CRITICAL" for a in cl2["cyber_lab"]["ids"]["alerts"])
+
+    # 6. Contain & restore BASF Geismar, switch HUD back to Motiva, then verify isolated /sites/basf_geismar/mcp
+    clean = post_json(f"{BASE}/api/cyber/contain", {"reset_sim": True}, timeout=30)
+    assert clean["cyber_lab"]["ids"]["alert_count"] == 0
+    post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"}, timeout=30)
+
+    init_b, sid_b = _mcp_rpc(
+        "initialize",
+        {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "basf-verify", "version": "1.0"}},
+        req_id=30,
+        endpoint="/sites/basf_geismar/mcp",
+    )
+    assert "result" in init_b
+    b_notif = urllib.request.Request(
+        f"{MCP}/sites/basf_geismar/mcp",
+        data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "mcp-session-id": sid_b},
+        method="POST",
+    )
+    with urllib.request.urlopen(b_notif, timeout=10):
+        pass
+    b_call, _ = _mcp_rpc(
+        "tools/call",
+        {"name": "get_plant_overview", "arguments": {}},
+        session_id=sid_b,
+        req_id=31,
+        endpoint="/sites/basf_geismar/mcp",
+    )
+    b_overview = json.loads(b_call["result"]["content"][0]["text"])
+    assert b_overview["site_id"] == "basf_geismar"
+    assert b_overview["flow_unit"] == "t/h"
+    assert get_json(f"{BASE}/api/sites")["active_site_id"] == "motiva_port_arthur"
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
 
 
 if __name__ == "__main__":
@@ -697,6 +790,7 @@ if __name__ == "__main__":
         test_14_site_pack_registry_and_schema,
         test_15_sabine_pass_lng_site_switch_physics_skids_and_ids,
         test_16_per_site_mcp_endpoints_and_cross_site_comparison,
+        test_17_basf_geismar_verbund_fmu_toxic_plume_and_mcp,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)

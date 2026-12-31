@@ -26,4 +26,12 @@ SITE_CATALOG: List[Dict[str, str]] = [
         "label": "Cheniere Sabine Pass LNG Terminal (30 MTPA, 16 units, 5× 80m full-containment LNG tanks, 3 cryo skids / 30 assets)",
         "default_skid": "TRAIN-1",
     },
+    {
+        "site_id": "basf_geismar",
+        "mcp_name": "gcc-basf-geismar",
+        "short_name": "BASF Geismar Verbund",
+        "facility_type": "Integrated Verbund Chemical Complex",
+        "label": "BASF Geismar, LA Verbund Complex (600 kt/yr MDI + EO/EG + BDO/PolyTHF, 21 units, 160 OSM tanks, compiled C EO_Reactor.fmu, 3 skids / 30 assets)",
+        "default_skid": "EO-EG-1",
+    },
 ]

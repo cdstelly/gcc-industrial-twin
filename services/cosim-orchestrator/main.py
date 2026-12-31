@@ -34,6 +34,7 @@ from core.site_registry import SiteRegistry
 from cyber_lab import fetch_ot_ids_and_audit, set_ot_spoof
 from plant_chat import answer_plant_question, get_lmstudio_status
 from sim_clock import SimClock
+from sites.basf_geismar import BASFGeismarSite
 from sites.motiva_port_arthur import MotivaPortArthurSite
 from sites.sabine_pass_lng import SabinePassLNGSite
 
@@ -60,6 +61,7 @@ class OrchestratorRuntime:
             sites=[
                 MotivaPortArthurSite(fmu_dir=FMU_DIR),
                 SabinePassLNGSite(),
+                BASFGeismarSite(fmu_dir=FMU_DIR),
             ],
             default_site_id="motiva_port_arthur",
         )

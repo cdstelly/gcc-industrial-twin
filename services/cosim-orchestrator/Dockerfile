@@ -14,7 +14,8 @@ COPY shared /app/shared
 COPY services/cosim-orchestrator /app/
 
 RUN mkdir -p /app/data_cache /app/fmus \
-    && python /app/fmu_src/build_fmu.py /app/fmus/VPS5HeaterCDU.fmu
+    && python /app/fmu_src/build_fmu.py /app/fmus/VPS5HeaterCDU.fmu \
+    && python /app/fmu_src/build_eo_fmu.py /app/fmus/EOReactorCSTR.fmu
 
 EXPOSE 8090
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8090"]

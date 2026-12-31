@@ -99,6 +99,8 @@ def _register_core_tools(server: FastMCP, pinned_site_id: Optional[str] = None, 
                 "site_id": st.get("site_id"),
                 "site_name": st.get("site_name"),
                 "facility_type": st.get("facility_type"),
+                "flow_unit": st.get("flow_unit", "BPCD"),
+                "volume_unit": st.get("volume_unit", "bbl"),
                 "clock": st.get("clock"),
                 "offline_units": st.get("offline_units"),
                 "utilities": st.get("utilities"),
@@ -106,10 +108,11 @@ def _register_core_tools(server: FastMCP, pinned_site_id: Optional[str] = None, 
                 "products_bpcd": st.get("products_bpcd"),
                 "thermo": st.get("thermo"),
                 "steam": st.get("steam"),
+                "fmu": st.get("fmu"),
                 "vps5_fmu": (st.get("fmu") or {}).get("vps5_fired_heater"),
                 "plume_summary": {
                     k: (st.get("plume") or {}).get(k)
-                    for k in ("solver", "device", "buoyancy_mode", "max_conc_ppm", "plume_extent_m", "wind_ms", "wind_dir_deg")
+                    for k in ("solver", "device", "buoyancy_mode", "species", "color_hex", "erpg2_ppm", "max_conc_ppm", "plume_extent_m", "wind_ms", "wind_dir_deg")
                 },
             },
             indent=2,
