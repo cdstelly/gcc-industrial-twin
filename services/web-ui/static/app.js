@@ -118,13 +118,13 @@ function buildSceneFromProfile(profile) {
   const bb = profile.satellite_bbox;
   const mpu = bb.meters_per_unit || 25.0;
 
-  // Satellite aerial plane
+  // Satellite aerial plane (exact EPSG:3857 1:1 conformal alignment)
   const texLoader = new THREE.TextureLoader();
-  texLoader.load("/api/plant/satellite-image", (tex) => {
+  texLoader.load("/api/plant/satellite-image?v=3857", (tex) => {
     tex.colorSpace = THREE.SRGBColorSpace;
     satMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(bb.plane_size_units, bb.plane_size_units),
-      new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.72 })
+      new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.78 })
     );
     satMesh.rotation.x = -Math.PI / 2;
     satMesh.position.y = 0.05;

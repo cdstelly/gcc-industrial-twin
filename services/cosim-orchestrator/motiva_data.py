@@ -32,14 +32,28 @@ MOTIVA_HALF_SPAN_M = 2200.0
 MOTIVA_METERS_PER_UNIT = 25.0
 MOTIVA_PLANE_UNITS = (MOTIVA_HALF_SPAN_M * 2.0) / MOTIVA_METERS_PER_UNIT  # 176.0
 
+# Conformal Web Mercator (EPSG:3857) projection constants matching Esri World_Imagery 1:1
+_R_EARTH_3857 = 6378137.0
+_COS_LAT0 = math.cos(math.radians(MOTIVA_CENTER_LAT))
+_CX_3857 = _R_EARTH_3857 * math.radians(MOTIVA_CENTER_LON)
+_CY_3857 = _R_EARTH_3857 * math.log(math.tan(math.pi / 4.0 + math.radians(MOTIVA_CENTER_LAT) / 2.0))
+_HALF_SPAN_3857 = MOTIVA_HALF_SPAN_M / _COS_LAT0
+
 
 def _geo_scale(lat: float) -> Tuple[float, float]:
     return 111132.0, 111320.0 * math.cos(math.radians(lat))
 
 
+def _latlon_to_3857(lat: float, lon: float) -> Tuple[float, float]:
+    x = _R_EARTH_3857 * math.radians(lon)
+    y = _R_EARTH_3857 * math.log(math.tan(math.pi / 4.0 + math.radians(lat) / 2.0))
+    return x, y
+
+
 def latlon_to_meters(lat: float, lon: float) -> Tuple[float, float]:
-    m_lat, m_lon = _geo_scale(MOTIVA_CENTER_LAT)
-    return round((lon - MOTIVA_CENTER_LON) * m_lon, 2), round(-(lat - MOTIVA_CENTER_LAT) * m_lat, 2)
+    """Exact conformal ground meters centered at Motiva (+X East, +Z South), 1:1 with EPSG:3857 Esri tile."""
+    x, y = _latlon_to_3857(lat, lon)
+    return round((x - _CX_3857) * _COS_LAT0, 2), round(-((y - _CY_3857) * _COS_LAT0), 2)
 
 
 def latlon_to_scene(lat: float, lon: float) -> Tuple[float, float]:
@@ -48,16 +62,26 @@ def latlon_to_scene(lat: float, lon: float) -> Tuple[float, float]:
 
 
 def compute_satellite_bbox() -> Dict[str, Any]:
-    m_lat, m_lon = _geo_scale(MOTIVA_CENTER_LAT)
-    dlat = MOTIVA_HALF_SPAN_M / m_lat
-    dlon = MOTIVA_HALF_SPAN_M / m_lon
+    xmin = _CX_3857 - _HALF_SPAN_3857
+    xmax = _CX_3857 + _HALF_SPAN_3857
+    ymin = _CY_3857 - _HALF_SPAN_3857
+    ymax = _CY_3857 + _HALF_SPAN_3857
+    min_lon = math.degrees(xmin / _R_EARTH_3857)
+    max_lon = math.degrees(xmax / _R_EARTH_3857)
+    min_lat = math.degrees(2.0 * math.atan(math.exp(ymin / _R_EARTH_3857)) - math.pi / 2.0)
+    max_lat = math.degrees(2.0 * math.atan(math.exp(ymax / _R_EARTH_3857)) - math.pi / 2.0)
     return {
+        "projection": "EPSG:3857",
         "center_lat": MOTIVA_CENTER_LAT,
         "center_lon": MOTIVA_CENTER_LON,
-        "min_lat": round(MOTIVA_CENTER_LAT - dlat, 6),
-        "max_lat": round(MOTIVA_CENTER_LAT + dlat, 6),
-        "min_lon": round(MOTIVA_CENTER_LON - dlon, 6),
-        "max_lon": round(MOTIVA_CENTER_LON + dlon, 6),
+        "min_lat": round(min_lat, 6),
+        "max_lat": round(max_lat, 6),
+        "min_lon": round(min_lon, 6),
+        "max_lon": round(max_lon, 6),
+        "xmin_3857": round(xmin, 3),
+        "ymin_3857": round(ymin, 3),
+        "xmax_3857": round(xmax, 3),
+        "ymax_3857": round(ymax, 3),
         "span_m": int(MOTIVA_HALF_SPAN_M * 2),
         "meters_per_unit": MOTIVA_METERS_PER_UNIT,
         "plane_size_units": MOTIVA_PLANE_UNITS,
@@ -113,30 +137,30 @@ def _pipe_style(subst: str, name: str) -> Tuple[str, str]:
     return "#f59e0b", "NGL / Natural Gas"
 
 
-# 22-Unit Motiva Port Arthur Specification (SI Engineering Ratings + Geospatial Anchors)
+# 22-Unit Motiva Port Arthur Specification (SI Engineering Ratings + Satellite/OSM-Verified Pads)
 MOTIVA_UNITS: List[Dict[str, Any]] = [
-    {"id": "TF-CRUDE", "name": "North Crude Tank Farm", "category": "Storage", "tank_zone": "crude", "rated_bpcd": 656400, "design_temp_k": 302.0, "design_press_bar": 8.2, "thermal_mass_mj_k": 800.0, "electrical_mw": 3.5, "gps": (29.8962, -93.9625), "real_diam_m": 180.0, "real_height_m": 22.0, "color": "#38bdf8"},
-    {"id": "VPS-2", "name": "VPS-2 Crude / Vacuum Unit", "category": "Distillation", "tank_zone": "crude", "rated_bpcd": 120000, "design_temp_k": 629.0, "design_press_bar": 2.35, "thermal_mass_mj_k": 210.0, "electrical_mw": 8.5, "gps": (29.8899, -93.9648), "real_diam_m": 85.0, "real_height_m": 58.0, "color": "#22d3ee"},
-    {"id": "VPS-4", "name": "VPS-4 Crude / Vacuum Unit", "category": "Distillation", "tank_zone": "crude", "rated_bpcd": 211400, "design_temp_k": 632.0, "design_press_bar": 2.40, "thermal_mass_mj_k": 320.0, "electrical_mw": 14.2, "gps": (29.8891, -93.9642), "real_diam_m": 98.0, "real_height_m": 64.0, "color": "#22d3ee"},
-    {"id": "VPS-5", "name": "VPS-5 Mega-CDU (CEP)", "category": "Distillation", "tank_zone": "crude", "rated_bpcd": 325000, "design_temp_k": 635.4, "design_press_bar": 2.49, "thermal_mass_mj_k": 450.0, "electrical_mw": 21.8, "gps": (29.8878, -93.9636), "real_diam_m": 125.0, "real_height_m": 74.0, "color": "#06b6d4"},
-    {"id": "DCU-1", "name": "DCU-1 Delayed Coker", "category": "Resid Conversion", "tank_zone": "heavy_resid", "rated_bpcd": 63000, "design_temp_k": 768.0, "design_press_bar": 3.4, "thermal_mass_mj_k": 360.0, "electrical_mw": 9.4, "gps": (29.8902, -93.9665), "real_diam_m": 90.0, "real_height_m": 78.0, "color": "#f97316"},
-    {"id": "DCU-2", "name": "DCU-2 CEP 4-Drum Coker", "category": "Resid Conversion", "tank_zone": "heavy_resid", "rated_bpcd": 95000, "design_temp_k": 771.0, "design_press_bar": 3.5, "thermal_mass_mj_k": 490.0, "electrical_mw": 13.8, "gps": (29.8894, -93.9675), "real_diam_m": 110.0, "real_height_m": 88.0, "color": "#ea580c"},
-    {"id": "FCCU-3", "name": "FCCU-3 Fluid Cat Cracker", "category": "VGO Conversion", "tank_zone": "intermediate", "rated_bpcd": 89700, "design_temp_k": 803.0, "design_press_bar": 3.04, "thermal_mass_mj_k": 420.0, "electrical_mw": 18.5, "gps": (29.8869, -93.9652), "real_diam_m": 105.0, "real_height_m": 76.0, "color": "#ef4444"},
-    {"id": "HCU-1", "name": "HCU-1 Hydrocracker", "category": "Hydrocracking", "tank_zone": "intermediate", "rated_bpcd": 45000, "design_temp_k": 665.0, "design_press_bar": 144.4, "thermal_mass_mj_k": 310.0, "electrical_mw": 14.0, "gps": (29.8861, -93.9640), "real_diam_m": 80.0, "real_height_m": 44.0, "color": "#8b5cf6"},
-    {"id": "HCU-2", "name": "HCU-2 CEP Hydrocracker", "category": "Hydrocracking", "tank_zone": "intermediate", "rated_bpcd": 62300, "design_temp_k": 670.0, "design_press_bar": 148.6, "thermal_mass_mj_k": 380.0, "electrical_mw": 19.2, "gps": (29.8853, -93.9631), "real_diam_m": 92.0, "real_height_m": 48.0, "color": "#7c3aed"},
-    {"id": "LUBE-1", "name": "LUBE-1 Group II/III Base Oil", "category": "Base Oils", "tank_zone": "intermediate", "rated_bpcd": 40000, "design_temp_k": 603.0, "design_press_bar": 128.5, "thermal_mass_mj_k": 290.0, "electrical_mw": 11.4, "gps": (29.8842, -93.9612), "real_diam_m": 110.0, "real_height_m": 42.0, "color": "#14b8a6"},
-    {"id": "GOHT-1", "name": "GOHT-1 Gas Oil Hydrotreater", "category": "Hydrotreating", "tank_zone": "intermediate", "rated_bpcd": 128000, "design_temp_k": 651.0, "design_press_bar": 82.4, "thermal_mass_mj_k": 240.0, "electrical_mw": 8.8, "gps": (29.8866, -93.9668), "real_diam_m": 82.0, "real_height_m": 38.0, "color": "#3b82f6"},
-    {"id": "NHT-1", "name": "NHT-1 Naphtha/Jet HT", "category": "Hydrotreating", "tank_zone": "day_tank", "rated_bpcd": 165000, "design_temp_k": 584.0, "design_press_bar": 30.0, "thermal_mass_mj_k": 210.0, "electrical_mw": 6.4, "gps": (29.8849, -93.9658), "real_diam_m": 84.0, "real_height_m": 38.0, "color": "#3b82f6"},
-    {"id": "DHT-1", "name": "DHT-1 ULSD Diesel HT", "category": "Hydrotreating", "tank_zone": "day_tank", "rated_bpcd": 189800, "design_temp_k": 621.0, "design_press_bar": 58.9, "thermal_mass_mj_k": 260.0, "electrical_mw": 9.8, "gps": (29.8834, -93.9648), "real_diam_m": 94.0, "real_height_m": 40.0, "color": "#2563eb"},
-    {"id": "CRU-4", "name": "CRU-4 CCR Reformer", "category": "Reforming", "tank_zone": "day_tank", "rated_bpcd": 54000, "design_temp_k": 793.0, "design_press_bar": 5.3, "thermal_mass_mj_k": 250.0, "electrical_mw": 7.6, "gps": (29.8839, -93.9672), "real_diam_m": 78.0, "real_height_m": 54.0, "color": "#ec4899"},
-    {"id": "CRU-5", "name": "CRU-5 CEP Reformer", "category": "Reforming", "tank_zone": "day_tank", "rated_bpcd": 67825, "design_temp_k": 796.0, "design_press_bar": 5.0, "thermal_mass_mj_k": 290.0, "electrical_mw": 9.2, "gps": (29.8828, -93.9665), "real_diam_m": 85.0, "real_height_m": 58.0, "color": "#db2777"},
-    {"id": "ALKU-1", "name": "ALKU-1 Sulfuric Alkylation", "category": "Alkylation", "tank_zone": "day_tank", "rated_bpcd": 26500, "design_temp_k": 282.0, "design_press_bar": 8.9, "thermal_mass_mj_k": 180.0, "electrical_mw": 5.1, "gps": (29.8821, -93.9640), "real_diam_m": 74.0, "real_height_m": 48.0, "color": "#f43f5e"},
-    {"id": "H2-SMR", "name": "H2-SMR Hydrogen Plant", "category": "Hydrogen", "tank_zone": "day_tank", "rated_bpcd": 210, "design_temp_k": 1100.0, "design_press_bar": 27.6, "thermal_mass_mj_k": 320.0, "electrical_mw": 6.0, "gps": (29.8858, -93.9682), "real_diam_m": 82.0, "real_height_m": 34.0, "color": "#a855f7"},
-    {"id": "SRU-1", "name": "SRU-1 Claus Sulfur Complex", "category": "Sulfur Recovery", "tank_zone": "heavy_resid", "rated_bpcd": 1600, "design_temp_k": 1500.0, "design_press_bar": 1.8, "thermal_mass_mj_k": 350.0, "electrical_mw": 4.8, "gps": (29.8872, -93.9688), "real_diam_m": 88.0, "real_height_m": 46.0, "color": "#eab308"},
-    {"id": "COGEN-1", "name": "Motiva Cogen Power & Steam", "category": "Utilities", "tank_zone": "day_tank", "rated_bpcd": 183, "design_temp_k": 715.0, "design_press_bar": 42.4, "thermal_mass_mj_k": 410.0, "electrical_mw": -183.0, "gps": (29.88833, -93.96608), "real_diam_m": 115.0, "real_height_m": 32.0, "color": "#fbbf24"},
-    {"id": "CW-1", "name": "Main Cooling Water Tower", "category": "Utilities", "tank_zone": "day_tank", "rated_bpcd": 325000, "design_temp_k": 304.0, "design_press_bar": 4.7, "thermal_mass_mj_k": 600.0, "electrical_mw": 7.5, "gps": (29.88798, -93.96735), "real_diam_m": 95.0, "real_height_m": 22.0, "color": "#0ea5e9"},
+    {"id": "TF-CRUDE", "name": "North Crude Pump & Manifold", "category": "Storage", "tank_zone": "crude", "rated_bpcd": 656400, "design_temp_k": 302.0, "design_press_bar": 8.2, "thermal_mass_mj_k": 800.0, "electrical_mw": 3.5, "gps": (29.89350, -93.96212), "real_diam_m": 62.0, "real_height_m": 18.0, "color": "#38bdf8"},
+    {"id": "VPS-2", "name": "VPS-2 Crude / Vacuum Unit", "category": "Distillation", "tank_zone": "crude", "rated_bpcd": 120000, "design_temp_k": 629.0, "design_press_bar": 2.35, "thermal_mass_mj_k": 210.0, "electrical_mw": 8.5, "gps": (29.89022, -93.96362), "real_diam_m": 80.0, "real_height_m": 58.0, "color": "#22d3ee"},
+    {"id": "VPS-4", "name": "VPS-4 Crude / Vacuum Unit", "category": "Distillation", "tank_zone": "crude", "rated_bpcd": 211400, "design_temp_k": 632.0, "design_press_bar": 2.40, "thermal_mass_mj_k": 320.0, "electrical_mw": 14.2, "gps": (29.88943, -93.96253), "real_diam_m": 92.0, "real_height_m": 64.0, "color": "#22d3ee"},
+    {"id": "VPS-5", "name": "VPS-5 Mega-CDU (CEP)", "category": "Distillation", "tank_zone": "crude", "rated_bpcd": 325000, "design_temp_k": 635.4, "design_press_bar": 2.49, "thermal_mass_mj_k": 450.0, "electrical_mw": 21.8, "gps": (29.89417, -93.97091), "real_diam_m": 110.0, "real_height_m": 74.0, "color": "#06b6d4"},
+    {"id": "DCU-1", "name": "DCU-1 Delayed Coker", "category": "Resid Conversion", "tank_zone": "heavy_resid", "rated_bpcd": 63000, "design_temp_k": 768.0, "design_press_bar": 3.4, "thermal_mass_mj_k": 360.0, "electrical_mw": 9.4, "gps": (29.88876, -93.96025), "real_diam_m": 85.0, "real_height_m": 78.0, "color": "#f97316"},
+    {"id": "DCU-2", "name": "DCU-2 CEP 4-Drum Coker", "category": "Resid Conversion", "tank_zone": "heavy_resid", "rated_bpcd": 95000, "design_temp_k": 771.0, "design_press_bar": 3.5, "thermal_mass_mj_k": 490.0, "electrical_mw": 13.8, "gps": (29.89323, -93.97201), "real_diam_m": 96.0, "real_height_m": 86.0, "color": "#ea580c"},
+    {"id": "FCCU-3", "name": "FCCU-3 Fluid Cat Cracker", "category": "VGO Conversion", "tank_zone": "intermediate", "rated_bpcd": 89700, "design_temp_k": 803.0, "design_press_bar": 3.04, "thermal_mass_mj_k": 420.0, "electrical_mw": 18.5, "gps": (29.88967, -93.95861), "real_diam_m": 96.0, "real_height_m": 76.0, "color": "#ef4444"},
+    {"id": "HCU-1", "name": "HCU-1 Hydrocracker", "category": "Hydrocracking", "tank_zone": "intermediate", "rated_bpcd": 45000, "design_temp_k": 665.0, "design_press_bar": 144.4, "thermal_mass_mj_k": 310.0, "electrical_mw": 14.0, "gps": (29.88730, -93.96089), "real_diam_m": 78.0, "real_height_m": 44.0, "color": "#8b5cf6"},
+    {"id": "HCU-2", "name": "HCU-2 CEP Hydrocracker", "category": "Hydrocracking", "tank_zone": "intermediate", "rated_bpcd": 62300, "design_temp_k": 670.0, "design_press_bar": 148.6, "thermal_mass_mj_k": 380.0, "electrical_mw": 19.2, "gps": (29.89307, -93.97000), "real_diam_m": 88.0, "real_height_m": 48.0, "color": "#7c3aed"},
+    {"id": "LUBE-1", "name": "LUBE-1 Group II/III Base Oil", "category": "Base Oils", "tank_zone": "intermediate", "rated_bpcd": 40000, "design_temp_k": 603.0, "design_press_bar": 128.5, "thermal_mass_mj_k": 290.0, "electrical_mw": 11.4, "gps": (29.88651, -93.95651), "real_diam_m": 92.0, "real_height_m": 42.0, "color": "#14b8a6"},
+    {"id": "GOHT-1", "name": "GOHT-1 Gas Oil Hydrotreater", "category": "Hydrotreating", "tank_zone": "intermediate", "rated_bpcd": 128000, "design_temp_k": 651.0, "design_press_bar": 82.4, "thermal_mass_mj_k": 240.0, "electrical_mw": 8.8, "gps": (29.88777, -93.96271), "real_diam_m": 78.0, "real_height_m": 38.0, "color": "#3b82f6"},
+    {"id": "NHT-1", "name": "NHT-1 Naphtha/Jet HT", "category": "Hydrotreating", "tank_zone": "day_tank", "rated_bpcd": 165000, "design_temp_k": 584.0, "design_press_bar": 30.0, "thermal_mass_mj_k": 210.0, "electrical_mw": 6.4, "gps": (29.88560, -93.96029), "real_diam_m": 78.0, "real_height_m": 38.0, "color": "#3b82f6"},
+    {"id": "DHT-1", "name": "DHT-1 ULSD Diesel HT", "category": "Hydrotreating", "tank_zone": "day_tank", "rated_bpcd": 189800, "design_temp_k": 621.0, "design_press_bar": 58.9, "thermal_mass_mj_k": 260.0, "electrical_mw": 9.8, "gps": (29.88350, -93.95970), "real_diam_m": 84.0, "real_height_m": 40.0, "color": "#2563eb"},
+    {"id": "CRU-4", "name": "CRU-4 CCR Reformer", "category": "Reforming", "tank_zone": "day_tank", "rated_bpcd": 54000, "design_temp_k": 793.0, "design_press_bar": 5.3, "thermal_mass_mj_k": 250.0, "electrical_mw": 7.6, "gps": (29.88532, -93.96335), "real_diam_m": 74.0, "real_height_m": 54.0, "color": "#ec4899"},
+    {"id": "CRU-5", "name": "CRU-5 CEP Reformer", "category": "Reforming", "tank_zone": "day_tank", "rated_bpcd": 67825, "design_temp_k": 796.0, "design_press_bar": 5.0, "thermal_mass_mj_k": 290.0, "electrical_mw": 9.2, "gps": (29.88334, -93.96380), "real_diam_m": 80.0, "real_height_m": 58.0, "color": "#db2777"},
+    {"id": "ALKU-1", "name": "ALKU-1 Sulfuric Alkylation", "category": "Alkylation", "tank_zone": "day_tank", "rated_bpcd": 26500, "design_temp_k": 282.0, "design_press_bar": 8.9, "thermal_mass_mj_k": 180.0, "electrical_mw": 5.1, "gps": (29.88204, -93.96166), "real_diam_m": 70.0, "real_height_m": 48.0, "color": "#f43f5e"},
+    {"id": "H2-SMR", "name": "H2-SMR Hydrogen Plant", "category": "Hydrogen", "tank_zone": "day_tank", "rated_bpcd": 210, "design_temp_k": 1100.0, "design_press_bar": 27.6, "thermal_mass_mj_k": 320.0, "electrical_mw": 6.0, "gps": (29.88441, -93.96531), "real_diam_m": 74.0, "real_height_m": 34.0, "color": "#a855f7"},
+    {"id": "SRU-1", "name": "SRU-1 Claus Sulfur Complex", "category": "Sulfur Recovery", "tank_zone": "heavy_resid", "rated_bpcd": 1600, "design_temp_k": 1500.0, "design_press_bar": 1.8, "thermal_mass_mj_k": 350.0, "electrical_mw": 4.8, "gps": (29.88714, -93.96636), "real_diam_m": 78.0, "real_height_m": 46.0, "color": "#eab308"},
+    {"id": "COGEN-1", "name": "Motiva Cogen Power & Steam", "category": "Utilities", "tank_zone": "day_tank", "rated_bpcd": 183, "design_temp_k": 715.0, "design_press_bar": 42.4, "thermal_mass_mj_k": 410.0, "electrical_mw": -183.0, "gps": (29.88860, -93.96572), "real_diam_m": 94.0, "real_height_m": 32.0, "color": "#fbbf24"},
+    {"id": "CW-1", "name": "Main Cooling Water Tower", "category": "Utilities", "tank_zone": "day_tank", "rated_bpcd": 325000, "design_temp_k": 304.0, "design_press_bar": 4.7, "thermal_mass_mj_k": 600.0, "electrical_mw": 7.5, "gps": (29.88469, -93.95815), "real_diam_m": 82.0, "real_height_m": 22.0, "color": "#0ea5e9"},
     {"id": "FL-MAIN", "name": "Main Relief Flare Stack", "category": "Safety & Relief", "tank_zone": "heavy_resid", "rated_bpcd": 14, "design_temp_k": 550.0, "design_press_bar": 1.15, "thermal_mass_mj_k": 90.0, "electrical_mw": 0.4, "gps": (29.88520, -93.96991), "real_diam_m": 35.0, "real_height_m": 115.0, "color": "#f97316"},
-    {"id": "PAD-1", "name": "South Product Export Manifold", "category": "Export", "tank_zone": "export", "rated_bpcd": 590000, "design_temp_k": 302.0, "design_press_bar": 10.8, "thermal_mass_mj_k": 500.0, "electrical_mw": 5.5, "gps": (29.8732, -93.9642), "real_diam_m": 140.0, "real_height_m": 16.0, "color": "#10b981"},
+    {"id": "PAD-1", "name": "South Product Export Manifold", "category": "Export", "tank_zone": "export", "rated_bpcd": 590000, "design_temp_k": 302.0, "design_press_bar": 10.8, "thermal_mass_mj_k": 500.0, "electrical_mw": 5.5, "gps": (29.87611, -93.96303), "real_diam_m": 62.0, "real_height_m": 16.0, "color": "#10b981"},
 ]
 
 MOTIVA_EDGES: List[Dict[str, str]] = [
@@ -226,11 +250,14 @@ def _synthetic_fallback_tanks() -> List[Dict[str, Any]]:
 
 
 async def load_motiva_geospatial(cache_dir: Path, force_refresh: bool = False) -> Dict[str, Any]:
-    cache_path = cache_dir / "motiva_osm_cache.json"
+    cache_path = cache_dir / "motiva_osm_cache_v2_3857.json"
     if not force_refresh and cache_path.exists():
         try:
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
             if cached.get("tanks") and len(cached["tanks"]) >= 50:
+                for t in cached["tanks"]:
+                    t["x_m"], t["z_m"] = latlon_to_meters(t["lat"], t["lon"])
+                    t["scene_x"], t["scene_z"] = latlon_to_scene(t["lat"], t["lon"])
                 cached["cache_hit"] = True
                 return cached
         except Exception:
@@ -407,14 +434,14 @@ async def fetch_port_arthur_weather() -> Dict[str, Any]:
 
 
 async def fetch_satellite_tile(cache_dir: Path) -> Tuple[bytes, bool]:
-    tile_path = cache_dir / "motiva_esri_1536.jpg"
+    tile_path = cache_dir / "motiva_esri_3857_1536.jpg"
     if tile_path.exists() and tile_path.stat().st_size > 10000:
         return tile_path.read_bytes(), True
     bb = compute_satellite_bbox()
     params = {
-        "bbox": f"{bb['min_lon']},{bb['min_lat']},{bb['max_lon']},{bb['max_lat']}",
-        "bboxSR": "4326",
-        "imageSR": "4326",
+        "bbox": f"{bb['xmin_3857']},{bb['ymin_3857']},{bb['xmax_3857']},{bb['ymax_3857']}",
+        "bboxSR": "3857",
+        "imageSR": "3857",
         "size": f"{bb['image_size']},{bb['image_size']}",
         "format": "jpg",
         "f": "image",
