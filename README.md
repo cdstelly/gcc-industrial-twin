@@ -5,7 +5,7 @@
 [![Topology](https://img.shields.io/badge/Topology-OpenUSD_SimReady_+_164_DEXPI_Assets-6366f1?style=flat-square)](#architecture)
 [![OT Protocols](https://img.shields.io/badge/OT_Protocols-OPC--UA_%2B_Modbus%2FTCP_%2B_IDS-f97316?style=flat-square)](#cyber-physical-attack-lab--guided-demo-tour)
 [![MCP Native](https://img.shields.io/badge/MCP-Fleet_%2B_5_Per--Site_Servers-10b981?style=flat-square)](#connect-mcp-clients-per-site-isolation--fleet-comparison)
-[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0_(No_Claude)-ef4444?style=flat-square)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0_No_Claude-ef4444?style=flat-square)](LICENSE)
 
 A **physics-backed, multi-site OT/ICS cyber-physical digital twin** spanning five real TX–LA Gulf Coast industrial facilities — combining **OpenUSD SimReady** topology, **compiled native C FMI 2.0 `.fmu` reactors & furnaces**, **real thermodynamic/hydraulic solvers** (`pandapipes`, `CoolProp`, `thermo`, `ht`, `fluids`), **NVIDIA Warp 3D dispersion PDEs**, live **OPC-UA & Modbus/TCP** gateways, **Physics-Residual IDS**, **20 thermal/CCTV camera loops**, and **6 Model Context Protocol (MCP) servers**.
 
@@ -69,27 +69,21 @@ All **5 facilities** run concurrently inside `SiteRegistry` with **0.0% SI mass-
 
 ```mermaid
 flowchart LR
-    UI["web-ui (:3090)<br/>Three.js 3D Satellite HUD<br/>🌐 Fleet Command · 🎬 Guided Tour<br/>20 MP4 FLIR/CCTV Feeds · Markdown Chat"]
+    UI["web-ui (:3090)<br>Three.js 3D Satellite HUD<br>Fleet Command + Guided Tour<br>20 MP4 FLIR/CCTV + Chat"]
+    COSIM["cosim-orchestrator (:8090)<br>SiteRegistry (5 SitePacks) + Fleet<br>pandapipes, CoolProp, thermo, ht, fluids<br>3 Native C FMUs + 16-Tool AI Copilot"]
+    WARP["warp-spatial (:8091)<br>NVIDIA Warp 1.20.1<br>3D Advection-Diffusion PDE<br>wp.Tape Adjoint Calibration"]
+    OT["ot-gateway (:4840 / :5025 / :8095)<br>OPC-UA (asyncua) + Modbus/TCP<br>FDI Spoofing + Physics-Residual IDS<br>OT Protocol Write Audit"]
+    MCP["twin-mcp (:8096)<br>Fleet /mcp (16 tools)<br>5x Isolated /sites/id/mcp (13 tools)"]
+    USD["OpenUSD SimReady (.usda)<br>shared/usd_simready.py<br>Units, Pipes, 164 DEXPI Assets"]
+    GPU["physicsnemo-surrogate (:8092)<br>GCP NVIDIA L4 Profile<br>PhysicsNeMo / Apollo CFD + CHT"]
 
-    COSIM["cosim-orchestrator (:8090)<br/>SiteRegistry (5 SitePacks) · fleet_manager<br/>pandapipes · CoolProp · thermo · ht · fluids<br/>3 Native C FMI 2.0 FMUs · 16-Tool AI Copilot"]
-
-    WARP["warp-spatial (:8091)<br/>NVIDIA Warp 1.20.1<br/>3D Advection-Diffusion PDE<br/>(Buoyant / Cryo / Dense Cl₂ / VOC)<br/>wp.Tape Differentiable Calibration"]
-
-    OT["ot-gateway (:4840 / :5025 / :8095)<br/>Bi-Directional OPC-UA (asyncua)<br/>Modbus/TCP (pymodbus)<br/>FDI Spoofing · Physics-Residual IDS · Write Audit"]
-
-    MCP["twin-mcp (:8096)<br/>Fleet /mcp (16 tools)<br/>5× Isolated /sites/&lt;id&gt;/mcp (13 tools each)"]
-
-    USD["OpenUSD SimReady (.usda)<br/>shared/usd_simready.py<br/>Units · Pipes · 164 DEXPI Sub-Assets"]
-
-    GPU["physicsnemo-surrogate (:8092)<br/>GCP NVIDIA L4 Profile<br/>PhysicsNeMo / Apollo CFD &amp; CHT"]
-
-    UI <-->|REST + WebSocket| COSIM
-    COSIM <-->|3D Plume &amp; Calibration| WARP
-    COSIM <-->|Live Tags &amp; IDS| OT
-    MCP <-->|Tool Calls| COSIM
-    MCP <-->|OT Audit &amp; Alerts| OT
-    COSIM -.->|Exports| USD
-    COSIM -.->|Optional --profile gpu| GPU
+    UI <-->|"REST + WebSocket"| COSIM
+    COSIM <-->|"3D Plume + Calibration"| WARP
+    COSIM <-->|"Live Tags + IDS"| OT
+    MCP <-->|"Tool Calls"| COSIM
+    MCP <-->|"OT Audit + Alerts"| OT
+    COSIM -.->|"Exports"| USD
+    COSIM -.->|"Optional GPU Profile"| GPU
 ```
 
 ---
