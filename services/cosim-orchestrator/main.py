@@ -639,6 +639,10 @@ async def _execute_agentic_tool(name: str, args: Dict[str, Any]):
             return {"error": f"tank_index {idx} out of range (0..{len(tanks_meta)-1})"}, actions, "out of range"
         t = tanks_meta[idx]
         actions.append({"type": "focus_tank", "tank_index": idx})
+        vol_unit = st.get("volume_unit") or "BBL"
+        flow_unit = st.get("flow_unit") or "BPCD"
+        cap_val = t.get("cap_m3", t["cap_bbl"]) if vol_unit == "m³" else t["cap_bbl"]
+        vol_val = (tl.get("vol_m3") or tl["vol_bbl"])[idx] if vol_unit == "m³" else tl["vol_bbl"][idx]
         res = {
             "site_id": st.get("site_id"),
             "tank_index": idx,
@@ -647,11 +651,13 @@ async def _execute_agentic_tool(name: str, args: Dict[str, Any]):
             "zone_key": t["zone_key"],
             "diam_m": t["diam_m"],
             "height_m": t["height_m"],
-            "capacity_bbl": t["cap_bbl"],
+            "volume_unit": vol_unit,
+            "flow_unit": flow_unit,
+            "capacity": cap_val,
             "live_fill_pct": tl["levels_pct"][idx],
-            "live_volume_bbl": tl["vol_bbl"][idx],
+            "live_volume": vol_val,
             "hydrostatic_psi": tl["hydro_psi"][idx],
-            "net_flow_bpcd": tl["net_bpcd"][idx],
+            "net_flow": tl["net_bpcd"][idx],
         }
         return res, actions, f"Tank #{idx} ({t['zone']}): {tl['levels_pct'][idx]}%, {tl['hydro_psi'][idx]} PSI"
 
@@ -809,7 +815,10 @@ async def _execute_agentic_tool(name: str, args: Dict[str, Any]):
         skids_bundle = rt.site.list_skids()
         default_uid = (skids_bundle.get("order") or ["VPS-5"])[0]
         uid = str(args.get("unit_id") or default_uid).strip().upper()
-        out = await update_unit_skid_controls(uid, dict(args))
+        merged_patch = {k: v for k, v in args.items() if k not in ("unit_id", "site_id", "controls") and v is not None}
+        if isinstance(args.get("controls"), dict):
+            merged_patch.update(args["controls"])
+        out = await update_unit_skid_controls(uid, merged_patch)
         sk = (out.get("unit_skids") or {}).get(uid) or out.get("vps5_skid") or {}
         actions.append({"type": "open_skid", "unit_id": uid, "tag": None})
         return {"unit_id": uid, "skid_summary": sk.get("summary"), "alarms": sk.get("alarms")}, actions, f"updated {uid} skid ({(sk.get('summary') or {}).get('alarm_count', 0)} alarm)"

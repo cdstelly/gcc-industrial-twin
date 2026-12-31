@@ -25,25 +25,11 @@ import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from mcp.server.fastmcp import FastMCP
+from shared.site_catalog import SITE_CATALOG
 
 COSIM_URL = os.getenv("COSIM_URL", "http://cosim-orchestrator:8090")
 OT_URL = os.getenv("OT_URL", "http://ot-gateway:8095")
 PORT = int(os.getenv("PORT", "8096"))
-
-SITE_CATALOG: List[Dict[str, str]] = [
-    {
-        "site_id": "motiva_port_arthur",
-        "name": "gcc-motiva-port-arthur",
-        "label": "Motiva Port Arthur Refinery (656.4k BPCD, 22 units, 182 OSM tanks, 4 Tier-2 skids / 44 assets)",
-        "default_skid": "VPS-5",
-    },
-    {
-        "site_id": "sabine_pass_lng",
-        "name": "gcc-sabine-pass-lng",
-        "label": "Cheniere Sabine Pass LNG Terminal (30 MTPA, 16 units, 5× 80m full-containment LNG tanks, 3 cryo skids / 30 assets)",
-        "default_skid": "TRAIN-1",
-    },
-]
 
 
 async def _get(url: str) -> Dict[str, Any]:
@@ -152,6 +138,10 @@ def _register_core_tools(server: FastMCP, pinned_site_id: Optional[str] = None, 
         if tank_index < 0 or tank_index >= len(tanks_meta):
             return json.dumps({"error": f"tank_index {tank_index} out of range (0..{len(tanks_meta)-1})"})
         t = tanks_meta[tank_index]
+        vol_unit = st.get("volume_unit") or "BBL"
+        flow_unit = st.get("flow_unit") or "BPCD"
+        cap_val = t.get("cap_m3", t.get("cap_bbl")) if vol_unit == "m³" else t.get("cap_bbl")
+        vol_val = (tanks_live.get("vol_m3") or tanks_live["vol_bbl"])[tank_index] if vol_unit == "m³" else tanks_live["vol_bbl"][tank_index]
         return json.dumps(
             {
                 "site_id": st.get("site_id"),
@@ -162,11 +152,13 @@ def _register_core_tools(server: FastMCP, pinned_site_id: Optional[str] = None, 
                 "gps": [t.get("lat"), t.get("lon")],
                 "diam_m": t.get("diam_m"),
                 "height_m": t.get("height_m"),
-                "capacity_bbl": t.get("cap_bbl"),
+                "volume_unit": vol_unit,
+                "flow_unit": flow_unit,
+                "capacity": cap_val,
                 "live_fill_pct": tanks_live["levels_pct"][tank_index],
-                "live_volume_bbl": tanks_live["vol_bbl"][tank_index],
+                "live_volume": vol_val,
                 "hydrostatic_psi": tanks_live["hydro_psi"][tank_index],
-                "net_flow_bpcd": tanks_live["net_bpcd"][tank_index],
+                "net_flow": tanks_live["net_bpcd"][tank_index],
             },
             indent=2,
         )
@@ -315,63 +307,18 @@ def _register_core_tools(server: FastMCP, pinned_site_id: Optional[str] = None, 
     async def control_vps5_equipment(
         unit_id: str = "",
         site_id: str = "",
-        fv101_pos_pct: Optional[float] = None,
-        xv101_open: Optional[bool] = None,
-        e102_fouling_rf: Optional[float] = None,
-        pv102_pos_pct: Optional[float] = None,
-        fv301_auto: Optional[bool] = None,
-        fv301_pos_pct: Optional[float] = None,
-        k101_discharge_throttle_pct: Optional[float] = None,
-        sv301_pos_pct: Optional[float] = None,
-        k301_air_pct: Optional[float] = None,
-        tv401_auto: Optional[bool] = None,
-        tv401_pos_pct: Optional[float] = None,
-        bdv401_open: Optional[bool] = None,
-        antifoam_enabled: Optional[bool] = None,
-        k502_mr_speed_pct: Optional[float] = None,
-        e501_fouling_rf: Optional[float] = None,
-        fv501_jt_pos_pct: Optional[float] = None,
-        fv502_antisurge_auto: Optional[bool] = None,
-        k601a_running: Optional[bool] = None,
-        rollover_active: Optional[bool] = None,
-        esd701_armed: Optional[bool] = None,
-        surge_hammer_bar: Optional[float] = None,
+        controls: Optional[Dict[str, Any]] = None,
         reset: Optional[bool] = None,
     ) -> str:
-        """Adjust individual equipment controls on any Tier-2 skid (Motiva or Sabine Pass LNG) and return updated skid summary."""
+        """Adjust individual equipment controls on any Tier-2 skid across any site via `controls` dict (from inspect_vps5_skid controls_schema) or `reset=True`."""
         sid = _resolve_site(site_id)
         uid = (unit_id or "").strip().upper()
         if not uid:
             skids = await _fetch_skids(sid)
             uid = (skids.get("order") or [default_skid_fallback])[0]
-        body = {
-            k: v
-            for k, v in {
-                "fv101_pos_pct": fv101_pos_pct,
-                "xv101_open": xv101_open,
-                "e102_fouling_rf": e102_fouling_rf,
-                "pv102_pos_pct": pv102_pos_pct,
-                "fv301_auto": fv301_auto,
-                "fv301_pos_pct": fv301_pos_pct,
-                "k101_discharge_throttle_pct": k101_discharge_throttle_pct,
-                "sv301_pos_pct": sv301_pos_pct,
-                "k301_air_pct": k301_air_pct,
-                "tv401_auto": tv401_auto,
-                "tv401_pos_pct": tv401_pos_pct,
-                "bdv401_open": bdv401_open,
-                "antifoam_enabled": antifoam_enabled,
-                "k502_mr_speed_pct": k502_mr_speed_pct,
-                "e501_fouling_rf": e501_fouling_rf,
-                "fv501_jt_pos_pct": fv501_jt_pos_pct,
-                "fv502_antisurge_auto": fv502_antisurge_auto,
-                "k601a_running": k601a_running,
-                "rollover_active": rollover_active,
-                "esd701_armed": esd701_armed,
-                "surge_hammer_bar": surge_hammer_bar,
-                "reset": reset,
-            }.items()
-            if v is not None
-        }
+        body: Dict[str, Any] = dict(controls or {})
+        if reset is not None:
+            body["reset"] = reset
         url = f"{COSIM_URL}/api/sites/{sid}/skids/{uid}/controls" if sid else f"{COSIM_URL}/api/skids/{uid}/controls"
         res = await _post(url, body)
         sk = (res.get("unit_skids") or {}).get(uid) or res.get("vps5_skid") or {}
@@ -417,7 +364,7 @@ async def switch_active_site(site_id: str) -> str:
 site_mcps: Dict[str, FastMCP] = {}
 for spec in SITE_CATALOG:
     s_mcp = FastMCP(
-        spec["name"],
+        spec["mcp_name"],
         instructions=(
             f"Site-scoped MCP server pinned exclusively to {spec['label']}. "
             "All telemetry, storage tanks, Tier-2 equipment skids, and camera feeds are isolated to this facility."
@@ -465,7 +412,7 @@ async def list_mcp_sites():
         "site_mcps": [
             {
                 "site_id": spec["site_id"],
-                "name": spec["name"],
+                "name": spec["mcp_name"],
                 "label": spec["label"],
                 "endpoint": f"/sites/{spec['site_id']}/mcp",
                 "tool_count": 13,

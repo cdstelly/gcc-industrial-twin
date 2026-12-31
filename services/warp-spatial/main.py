@@ -25,6 +25,10 @@ class PlumeStepRequest(BaseModel):
     domain_span_m: float = 4400.0
     meters_per_scene_unit: float = 25.0
     buoyancy_mode: str = "buoyant_flare"
+    species: str = "H2S / SO2"
+    color_hex: str = "#f97316"
+    erpg2_ppm: float = 30.0
+    idlh_ppm: float = 100.0
     emission_rate_mscfh: float = 25.0
     wind_mph: float = 10.0
     wind_dir_deg: float = 155.0
@@ -63,6 +67,10 @@ def step_plume(req: PlumeStepRequest):
         meters_per_scene_unit=req.meters_per_scene_unit,
         source_elev_m=req.source_elev_m,
         buoyancy_mode=req.buoyancy_mode,
+        species=req.species,
+        color_hex=req.color_hex,
+        erpg2_ppm=req.erpg2_ppm,
+        idlh_ppm=req.idlh_ppm,
     )
 
 

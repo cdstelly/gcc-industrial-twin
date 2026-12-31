@@ -70,6 +70,8 @@ def test_01_health_and_solvers():
     assert ot_h["status"] == "ok"
     assert ot_h["bidirectional"] is True
     assert len(ot_h.get("opcua_writable_commands", [])) >= 5
+    assert "ActiveSiteId" in ot_h.get("opcua_canonical_nodes", [])
+    assert "PrimaryFeedRate" in ot_h.get("opcua_canonical_nodes", [])
 
 
 def test_02_openusd_simready_stage():
@@ -553,6 +555,10 @@ def test_15_sabine_pass_lng_site_switch_physics_skids_and_ids():
     assert 390.0 < st["thermo"]["rho_lng_kg_m3"] < 460.0
     assert st["hydraulics"]["converged"] is True
     assert st["plume"]["buoyancy_mode"] == "dense_vapor"
+    assert st["plume"]["color_hex"] == "#38bdf8"
+    assert "CH4" in st["plume"]["species"]
+    assert st["flow_unit"] == "m³/h"
+    assert st["volume_unit"] == "m³"
 
     # 3. Verify OpenUSD SimReady export & 3 Tier-2 cryogenic skids (30 DEXPI assets)
     skids = get_json(f"{BASE}/api/skids")
@@ -562,14 +568,17 @@ def test_15_sabine_pass_lng_site_switch_physics_skids_and_ids():
     with urllib.request.urlopen(f"{BASE}/api/plant/openusd", timeout=15) as resp:
         usda = resp.read().decode("utf-8")
     assert "Cheniere Sabine Pass LNG Terminal" in usda
+    assert 'custom string simready:flowUnit = "m³/h"' in usda
+    assert 'custom string simready:volumeUnit = "m³"' in usda
     assert 'custom string dexpi:tag = "E-501"' in usda
     assert 'custom string dexpi:tag = "ESD-701"' in usda
 
-    # 4. Verify LNG media loops served by web-ui
+    # 4. Verify LNG media loops & site-driven hud_strip served by web-ui
     feeds = get_json(f"{BASE}/api/sensors/feeds")
     assert feeds["count"] == 6
     for f in feeds["feeds"]:
         if f["kind"].startswith("camera_"):
+            assert f.get("hud_strip"), f"Missing site-driven hud_strip on {f['id']}"
             with urllib.request.urlopen(f"{UI}{f['video_url']}", timeout=10) as vr:
                 assert vr.status == 200
                 assert len(vr.read()) > 80_000

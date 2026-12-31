@@ -135,6 +135,10 @@ class MotivaPortArthurSite(SitePack):
                 "domain_span_m": float(self.projection.half_span_m * 2.0),
                 "meters_per_scene_unit": float(self.projection.meters_per_unit),
                 "buoyancy_mode": "buoyant_flare",
+                "species": "H2S / SO2",
+                "color_hex": "#f97316",
+                "erpg2_ppm": 30.0,
+                "idlh_ppm": 100.0,
                 "emission_rate_mscfh": flare_rate,
                 "wind_mph": wind_mph,
                 "wind_dir_deg": wind_dir,
@@ -251,6 +255,8 @@ class MotivaPortArthurSite(SitePack):
                 {"unit": "PAD-1", "label": "PAD-1 Export"},
             ],
             "tanks_title": f"{tank_count} OSM Tanks · Zone Ullage",
+            "flow_unit": "BPCD",
+            "volume_unit": "BBL",
             "zone_flow_col": "Net BPCD",
             "zone_labels": {
                 "crude": "North Crude",
@@ -488,6 +494,8 @@ class MotivaPortArthurSite(SitePack):
             "site_name": self.site_name,
             "short_name": self.short_name,
             "facility_type": self.facility_type,
+            "flow_unit": "BPCD",
+            "volume_unit": "BBL",
             "clock": clock_dict,
             "weather": {
                 **self.weather,

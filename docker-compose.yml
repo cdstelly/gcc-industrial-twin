@@ -72,7 +72,8 @@ services:
 
   twin-mcp:
     build:
-      context: ./services/twin-mcp
+      context: .
+      dockerfile: ./services/twin-mcp/Dockerfile
     container_name: gcc-ind-twin-mcp
     environment:
       COSIM_URL: http://cosim-orchestrator:8090

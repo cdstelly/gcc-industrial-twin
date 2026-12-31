@@ -67,6 +67,8 @@ def build_spatial_feeds(
             "alarm": flare_mscfh >= 60.0 or plume_ppm >= 15.0,
             "alarm_reason": "Elevated Relief Flaring / Plume" if flare_mscfh >= 60.0 else "",
             "primary_metric": f"{flare_mscfh:.0f} MSCFH · {plume_ppm:.1f} ppm",
+            "flir_range": ["80°F", f"{float((live_units.get('FL-MAIN') or {}).get('temp_f', 520.0)):.0f}°F"],
+            "hud_strip": f"FLARE {flare_mscfh:.0f} MSCFH · PLUME {plume_ppm:.1f} ppm · WIND {(live_state.get('weather') or {}).get('active_wind_mph', 10.0)} mph @ {(live_state.get('weather') or {}).get('active_wind_dir_deg', 155.0)}°",
             "telemetry": {
                 "flare_mscfh": flare_mscfh,
                 "flare_temp_f": (live_units.get("FL-MAIN") or {}).get("temp_f", 520.0),
@@ -90,6 +92,7 @@ def build_spatial_feeds(
             "alarm": crude_z.get("alarm") in ("HH_ULLAGE", "LL_SUCTION") or float(crude_z.get("net_flow_bpcd", 0)) > 120000,
             "alarm_reason": "Rapid Ullage Rise / HH Approach" if float(crude_z.get("net_flow_bpcd", 0)) > 120000 else "",
             "primary_metric": f"Fill {crude_z.get('fill_pct', 58)}% · {crude_z.get('net_flow_bpcd', 0):+.0f} BPCD",
+            "hud_strip": f"CRUDE ZONE {crude_z.get('fill_pct', 58)}% ({crude_z.get('volume_mmbbl', 3.5)} MMBBL) · NET {crude_z.get('net_flow_bpcd', 0):+,.0f} BPCD · HEAD {util.get('max_tank_hydro_psi', 18.0)} PSI",
             "telemetry": {
                 "zone_fill_pct": crude_z.get("fill_pct", 58.0),
                 "zone_mmbbl": crude_z.get("volume_mmbbl", 3.5),
@@ -112,6 +115,8 @@ def build_spatial_feeds(
             "alarm": bool(heater.get("coking_alarm")) or ("VPS-5" in offline),
             "alarm_reason": "Tube-Skin Coking Risk" if heater.get("coking_alarm") else ("Turnaround Cooldown" if "VPS-5" in offline else ""),
             "primary_metric": f"Skin {tube_skin_f:.0f}°F · {heater.get('duty_mw', 0):.0f} MW",
+            "flir_range": ["80°F", f"{tube_skin_f:.0f}°F"],
+            "hud_strip": f"COIL {heater.get('coil_out_f', 684.0)}°F · SKIN {tube_skin_f:.0f}°F · DUTY {heater.get('duty_mw', 0):.1f} MW · FOUL {(live_state.get('calibration') or {}).get('hx_fouling_factor', 0.08)}",
             "telemetry": {
                 "online": heater.get("online", True),
                 "coil_out_f": heater.get("coil_out_f", 684.0),
@@ -135,6 +140,7 @@ def build_spatial_feeds(
             "alarm": ("PAD-1" in offline) or export_z.get("alarm") != "OK",
             "alarm_reason": "Export Manifold Isolated" if "PAD-1" in offline else "",
             "primary_metric": f"Export {util.get('export_actual_bpcd', 0):,.0f} BPCD",
+            "hud_strip": f"EXPORT {util.get('export_actual_bpcd', 0):,.0f} BPCD · SOUTH TANK FARM {export_z.get('fill_pct', 58.0)}%",
             "telemetry": {
                 "export_bpcd": util.get("export_actual_bpcd", 0.0),
                 "export_fill_pct": export_z.get("fill_pct", 58.0),

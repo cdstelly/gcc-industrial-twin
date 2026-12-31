@@ -146,7 +146,9 @@ class SabinePassLNGSite(SitePack):
             else float(self.plant.last_utilities.get("flare_mscfh", 18.0))
         )
         flare_rate = base_flare + float(self.skids.total_relief_flare_mscfh())
-        fl_unit = next((u for u in self.units if u["id"] == "FL-WET"), None)
+        rollover = self.skids.bog1.rollover_active
+        src_uid = "BOG-1" if rollover else "FL-WET"
+        fl_unit = next((u for u in self.units if u["id"] == src_uid), None)
         sx, sz = fl_unit["meters_xy"] if fl_unit else (-260.0, -1100.0)
         wind_mph = wind_override_mph if wind_override_mph is not None else float(self.weather.get("wind_mph", 10.0))
         wind_dir = wind_override_dir_deg if wind_override_dir_deg is not None else float(self.weather.get("wind_dir_deg", 165.0))
@@ -156,10 +158,14 @@ class SabinePassLNGSite(SitePack):
                 "sim_dt_s": max(0.0, min(600.0, sim_dt_s)),
                 "source_x_m": sx,
                 "source_z_m": sz,
-                "source_elev_m": 45.0,
+                "source_elev_m": 22.0 if rollover else 45.0,
                 "domain_span_m": float(self.projection.half_span_m * 2.0),
                 "meters_per_scene_unit": float(self.projection.meters_per_unit),
                 "buoyancy_mode": "dense_vapor",
+                "species": "CH4 (Cryo LNG Vapor)",
+                "color_hex": "#38bdf8",
+                "erpg2_ppm": 5000.0,
+                "idlh_ppm": 50000.0,
                 "emission_rate_mscfh": flare_rate,
                 "wind_mph": wind_mph,
                 "wind_dir_deg": wind_dir,
@@ -272,6 +278,8 @@ class SabinePassLNGSite(SitePack):
                 {"unit": "BERTH-2", "label": "BERTH-2 East"},
             ],
             "tanks_title": f"{tank_count} OSM Tanks · Cryogenic Ullage",
+            "flow_unit": "m³/h",
+            "volume_unit": "m³",
             "zone_flow_col": "Net m³/h",
             "zone_labels": {
                 "lng_storage": "5× LNG Tanks",
@@ -394,6 +402,7 @@ class SabinePassLNGSite(SitePack):
                 "alarm": bool(berth_sum.get("esd_bypassed") or berth_sum.get("overpress_alarm") or "BERTH-1" in offline),
                 "alarm_reason": "Berth-1 ESD Bypass / Arm Surge" if (berth_sum.get("esd_bypassed") or berth_sum.get("overpress_alarm")) else "",
                 "primary_metric": f"{util.get('marine_loading_m3h', 0):,.0f} m³/h · {berth_sum.get('arm_press_bar', 7.5)} bar",
+                "hud_strip": f"BERTH LOADING {util.get('marine_loading_m3h', 0):,.0f} m³/h · ARM {berth_sum.get('arm_press_bar', 7.5)} bar · ESD {'BYPASSED' if berth_sum.get('esd_bypassed') else 'ARMED'}",
                 "telemetry": {
                     "loading_m3h": util.get("marine_loading_m3h", 0.0),
                     "arm_press_bar": berth_sum.get("arm_press_bar", 7.5),
@@ -414,6 +423,7 @@ class SabinePassLNGSite(SitePack):
                 "alarm": bool(bog_sum.get("tank_overpress") or bog_sum.get("rollover_active") or lng_z.get("alarm") != "OK"),
                 "alarm_reason": "Tank Rollover / High Pressure" if bog_sum.get("tank_overpress") else "",
                 "primary_metric": f"Fill {lng_z.get('fill_pct', 58)}% · {bog_sum.get('tank_press_bar', 1.16)} bar",
+                "hud_strip": f"LNG TANKS {lng_z.get('fill_pct', 58)}% ({lng_z.get('volume_m3', 450000):,.0f} m³) · {bog_sum.get('tank_press_bar', 1.16)} bar · BOG {bog_sum.get('bog_in_kg_s', 3.5)} kg/s",
                 "telemetry": {
                     "fill_pct": lng_z.get("fill_pct", 58.0),
                     "tank_press_bar": bog_sum.get("tank_press_bar", 1.16),
@@ -435,6 +445,8 @@ class SabinePassLNGSite(SitePack):
                 "alarm": bool(tr1_sum.get("mche_warmup_alarm") or tr1_sum.get("k502_in_surge") or "TRAIN-1" in offline),
                 "alarm_reason": "MCHE Warm-Up / MR Surge" if (tr1_sum.get("mche_warmup_alarm") or tr1_sum.get("k502_in_surge")) else ("Train 1 Offline" if "TRAIN-1" in offline else ""),
                 "primary_metric": f"MCHE {tr1_sum.get('mche_out_c', -161)}°C · {tr1_sum.get('mche_duty_mw', 0)} MW",
+                "flir_range": [f"{tr1_sum.get('mche_out_c', -161):.0f}°C", "+25°C"],
+                "hud_strip": f"MCHE OUT {tr1_sum.get('mche_out_c', -161)}°C · DUTY {tr1_sum.get('mche_duty_mw', 0)} MW · K-502 SM {tr1_sum.get('k502_surge_margin_pct', 15)}%",
                 "telemetry": {
                     "mche_out_c": tr1_sum.get("mche_out_c", -161.0),
                     "mche_duty_mw": tr1_sum.get("mche_duty_mw", 0.0),
@@ -455,6 +467,8 @@ class SabinePassLNGSite(SitePack):
                 "alarm": flare_mscfh >= 70.0 or plume_ppm >= 15.0,
                 "alarm_reason": "Elevated BOG Relief / Dense CH₄ Cloud" if flare_mscfh >= 70.0 else "",
                 "primary_metric": f"{flare_mscfh:.0f} MSCFH · {plume_ppm:.1f} ppm",
+                "flir_range": ["-160°C", "+480°C"],
+                "hud_strip": f"CRYO FLARE {flare_mscfh:.0f} MSCFH · DENSE CH₄ {plume_ppm:.1f} ppm · EXTENT {plume.get('plume_extent_m', 0)}m",
                 "telemetry": {
                     "flare_mscfh": flare_mscfh,
                     "plume_max_ppm": plume_ppm,
@@ -581,6 +595,8 @@ class SabinePassLNGSite(SitePack):
             "site_name": self.site_name,
             "short_name": self.short_name,
             "facility_type": self.facility_type,
+            "flow_unit": "m³/h",
+            "volume_unit": "m³",
             "clock": clock_dict,
             "weather": {
                 **self.weather,

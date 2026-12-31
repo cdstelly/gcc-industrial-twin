@@ -49,7 +49,7 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_plant_overview",
-            "description": "Get live Motiva Port Arthur plant summary: SimClock, crude charge, API gravity, 5-stage PRMIX cuts, CoolProp steam, VPS-5 FMU heater, Warp 1.20 plume, and offline units.",
+            "description": "Get live overview of the active facility: SimClock, thermodynamics/EOS, utilities, KPI cards, Warp 1.20 plume, and offline units.",
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
@@ -57,13 +57,13 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_tank_ullage_horizons",
-            "description": "Get live fill %, volume (MMBBL), net flow (BPCD), and hours to High-High (90%) or Low-Low (15%) across the 5 OSM storage tank zones (182 tanks total).",
+            "description": "Get live fill %, volume, net flow, and hours to High-High (90%) or Low-Low (15%) across all OSM storage tank zones on the active site.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "zone": {
                         "type": "string",
-                        "description": "Zone filter: 'all', 'crude', 'heavy_resid', 'intermediate', 'day_tank', or 'export'. Defaults to 'all'.",
+                        "description": "Zone filter (e.g., 'all', 'crude', 'export', 'lng_storage', etc.). Defaults to 'all'.",
                     }
                 },
                 "required": [],
@@ -74,11 +74,11 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "inspect_tank",
-            "description": "Inspect one specific OSM storage tank (index 0..181): OSM ID, zone, diameter/height/capacity, live fill %, BBL, hydrostatic head PSI, and net flow BPCD. Also highlights the tank in the 3D inspector.",
+            "description": "Inspect one specific OSM storage tank by zero-based index: OSM ID, zone, dimensions, live fill %, hydrostatic head PSI, and net flow. Highlights the tank in the 3D inspector.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "tank_index": {"type": "integer", "description": "Zero-based tank index from 0 to 181."}
+                    "tank_index": {"type": "integer", "description": "Zero-based tank index."}
                 },
                 "required": ["tank_index"],
             },
@@ -88,11 +88,11 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "inspect_unit",
-            "description": "Inspect one of the 22 Motiva process units (e.g., VPS-5, VPS-4, DCU-2, FCCU-3, HCU-2, PAD-1, COGEN-1, FL-MAIN): live status, throughput BPCD, temp/pressure, pandapipes branch hydraulics, and native FMU for VPS-5.",
+            "description": "Inspect one process unit on the active facility (e.g., VPS-5, FCCU-3, TRAIN-1, BOG-1, BERTH-1): live status, throughput, temp/pressure, and pandapipes branch hydraulics.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "unit_id": {"type": "string", "description": "Unit ID such as 'VPS-5', 'DCU-2', 'FCCU-3', 'PAD-1', 'FL-MAIN'."}
+                    "unit_id": {"type": "string", "description": "Unit ID on the active site."}
                 },
                 "required": ["unit_id"],
             },
@@ -116,7 +116,7 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_process_history",
-            "description": "Get recent rolling SimClock history samples (sim hours, North Crude %, South Export %, VPS-5 tube skin °F, Warp plume ppm).",
+            "description": "Get recent rolling SimClock history samples for the active facility.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -138,11 +138,11 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_camera_and_sensor_feeds",
-            "description": "List the 6 clickable 3D plant cameras (FLIR thermal IR & CCTV) and IIoT edge sensors with live metrics and active alarms.",
+            "description": "List all clickable 3D plant cameras (FLIR thermal IR & CCTV) and IIoT edge sensors on the active site with live metrics and active alarms.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "unit_id": {"type": "string", "description": "Optional unit filter (e.g., 'VPS-5', 'FL-MAIN')."}
+                    "unit_id": {"type": "string", "description": "Optional unit ID filter."}
                 },
                 "required": [],
             },
@@ -158,7 +158,7 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
                 "properties": {
                     "feed_id": {
                         "type": "string",
-                        "description": "Feed ID: 'CAM-FLARE-IR', 'CAM-CRUDE-WALK', 'CAM-VPS5-HEATER', 'CAM-PAD1-RACK', 'SNS-H2S-FENCE', or 'SNS-VIB-PUMP'.",
+                        "description": "Feed ID from get_camera_and_sensor_feeds.",
                     }
                 },
                 "required": ["feed_id"],
@@ -169,17 +169,19 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_whatif_simulation",
-            "description": "Run a live what-if simulation on the digital twin: optionally trip/restore a unit outage, adjust crude charge/API/flare, or restore all units online, and advance SimClock forward by `step_hours`. Updates the live 3D twin and returns exact before/after ullage, FMU heater, and plume deltas.",
+            "description": "Run a live what-if simulation on the active site: optionally trip/restore a unit outage, adjust site process rates/quality, or restore all units online, and advance SimClock forward by `step_hours`.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "step_hours": {"type": "number", "description": "Simulated hours to step forward (0..48). Defaults to 4.0."},
-                    "toggle_outage": {"type": "string", "description": "Optional unit ID to toggle offline/online (e.g. 'VPS-5', 'VPS-4', 'DCU-2', 'PAD-1')."},
-                    "set_offline": {"type": "string", "description": "Optional unit ID to explicitly set OFFLINE (turnaround/trip)."},
+                    "toggle_outage": {"type": "string", "description": "Optional unit ID to toggle offline/online."},
+                    "set_offline": {"type": "string", "description": "Optional unit ID to explicitly set OFFLINE."},
                     "restore_all_online": {"type": "boolean", "description": "If true, restores all offline units back online before stepping."},
-                    "crude_charge_bpcd": {"type": "number", "description": "Optional new crude charge rate in BPCD (200000..720000)."},
-                    "crude_api": {"type": "number", "description": "Optional new crude API gravity (18..44)."},
-                    "flare_override_mscfh": {"type": "number", "description": "Optional flare rate override in MSCFH."},
+                    "crude_charge_bpcd": {"type": "number", "description": "Refinery crude charge rate (BPCD)."},
+                    "crude_api": {"type": "number", "description": "Refinery crude API gravity."},
+                    "feed_gas_mmscfd": {"type": "number", "description": "LNG feed gas rate (MMscfd)."},
+                    "berth_loading_m3h": {"type": "number", "description": "LNG marine berth loading rate (m³/h)."},
+                    "flare_override_mscfh": {"type": "number", "description": "Optional relief/flare override (MSCFH)."},
                 },
                 "required": [],
             },
@@ -189,7 +191,7 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_cyber_ids_status",
-            "description": "Get live Cyber-Physical Physics-Residual IDS alerts (MITRE ATT&CK for ICS IDs, FDI spoof reported-vs-physics delta, unauthorized OT writes, heater coking, and flare plume safety alerts) plus active Cyber Lab drill metadata.",
+            "description": "Get live Cyber-Physical Physics-Residual IDS alerts (MITRE ATT&CK for ICS IDs, FDI spoof delta, unauthorized OT writes, and site-specific process/skid alarms) plus active Cyber Lab drill metadata.",
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
@@ -197,7 +199,7 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "trigger_or_contain_cyber_drill",
-            "description": "Launch one of the 6 Cyber Lab drills ('modbus_vps5_trip', 'tank_fdi_spoof', 'heater_coking_ramp', 'hurricane_flare_plume', 'k101_surge_attack', 'psv_overpressure') OR contain & restore the plant ('contain'). Call ONLY when the operator explicitly asks to run or contain a cyber drill.",
+            "description": "Launch one of the active site's Cyber Lab drills OR contain & restore the plant ('contain'). Call ONLY when the operator explicitly asks to run or contain a cyber drill.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -213,12 +215,12 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "inspect_vps5_skid",
-            "description": "Inspect any Tier-2 Unit Equipment Skid (`VPS-5` Mega-CDU 14 assets, `FCCU-3` Cat Cracker 10 assets, `DCU-2` Delayed Coker 10 assets, or `HCU-2` 149-bar Hydrocracker 10 assets; defaults to `VPS-5`).",
+            "description": "Inspect any Tier-2 Unit Equipment Skid on the active facility (e.g., VPS-5/FCCU-3/DCU-2/HCU-2 or TRAIN-1/BOG-1/BERTH-1).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "unit_id": {"type": "string", "description": "Skid unit ID: 'VPS-5', 'FCCU-3', 'DCU-2', or 'HCU-2' (default 'VPS-5')."},
-                    "tag": {"type": "string", "description": "Optional specific equipment tag (e.g. 'K-101', 'REG-301', 'D-201A', 'R-401', 'PSV-101')."}
+                    "unit_id": {"type": "string", "description": "Skid unit ID (defaults to active site's primary skid)."},
+                    "tag": {"type": "string", "description": "Optional specific equipment tag inside the skid."}
                 },
                 "required": [],
             },
@@ -228,29 +230,13 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "control_vps5_equipment",
-            "description": "Adjust individual equipment controls on any Tier-2 skid (`VPS-5`, `FCCU-3`, `DCU-2`, or `HCU-2`), e.g. valves, exchanger fouling, quench/blowdown, or reset.",
+            "description": "Adjust individual equipment controls on any Tier-2 skid on the active facility using `controls` dict (e.g. {'e501_fouling_rf': 0.002} or {'reset': true}).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "unit_id": {"type": "string", "description": "'VPS-5', 'FCCU-3', 'DCU-2', or 'HCU-2' (default 'VPS-5')."},
-                    "fv101_pos_pct": {"type": "number"},
-                    "xv101_open": {"type": "boolean"},
-                    "e102_fouling_rf": {"type": "number"},
-                    "pv102_pos_pct": {"type": "number"},
-                    "fv301_auto": {"type": "boolean"},
-                    "fv301_pos_pct": {"type": "number"},
-                    "k101_discharge_throttle_pct": {"type": "number"},
-                    "sv301_pos_pct": {"type": "number"},
-                    "k301_air_pct": {"type": "number"},
-                    "tv401_auto": {"type": "boolean"},
-                    "tv401_pos_pct": {"type": "number"},
-                    "bdv401_open": {"type": "boolean"},
-                    "antifoam_enabled": {"type": "boolean"},
-                    "k502_mr_speed_pct": {"type": "number"},
-                    "e501_fouling_rf": {"type": "number"},
-                    "rollover_active": {"type": "boolean"},
-                    "esd701_armed": {"type": "boolean"},
-                    "reset": {"type": "boolean"},
+                    "unit_id": {"type": "string", "description": "Skid unit ID on the active site."},
+                    "controls": {"type": "object", "description": "Key-value map of skid control parameters from inspect_vps5_skid's controls_schema."},
+                    "reset": {"type": "boolean", "description": "Reset skid to nominal controls."},
                 },
                 "required": [],
             },
@@ -500,8 +486,8 @@ async def _try_lmstudio_snapshot(
         {
             "role": "system",
             "content": (
-                "You are the Gulf Coast Cyber Industrial Digital Twin Operations Copilot for "
-                "Motiva Port Arthur Refinery. Answer concisely in Markdown using ONLY the live telemetry:\n\n"
+                "You are the Gulf Coast Cyber Industrial Digital Twin Operations Copilot. "
+                "Answer concisely in Markdown using ONLY the live telemetry:\n\n"
                 f"{context_text}"
             ),
         }
@@ -547,8 +533,10 @@ def _deterministic_answer(
     pipes = state.get("pipes") or []
     heater = (state.get("fmu") or {}).get("vps5_fired_heater") or {}
     plume = state.get("plume") or {}
-    eos = state.get("thermo") or {}
     feeds = feeds_bundle.get("feeds") or []
+    site_name = state.get("site_name") or profile.get("site_name") or "Industrial Facility"
+    flow_unit = state.get("flow_unit") or "BPCD"
+    vol_unit = state.get("volume_unit") or "BBL"
 
     # 1. Specific tank lookup
     m_tank = re.search(r"\btank\s*#?\s*(\d+)\b", ql)
@@ -559,23 +547,25 @@ def _deterministic_answer(
         if 0 <= idx < len(tanks_meta):
             t = tanks_meta[idx]
             actions.append({"type": "focus_tank", "tank_index": idx})
+            cap_v = t.get("cap_m3", t["cap_bbl"]) if vol_unit == "m³" else t["cap_bbl"]
+            vol_v = (tl.get("vol_m3") or tl["vol_bbl"])[idx] if vol_unit == "m³" else tl["vol_bbl"][idx]
             return (
                 f"**Tank #{idx} (OSM {t['osm_id']})** is in **{t['zone']}**:\n"
-                f"- Geometry: `{t['diam_m']} m` Ø × `{t['height_m']} m` H (`{t['cap_bbl']:,.0f} BBL` capacity)\n"
-                f"- Live Fill: **{tl['levels_pct'][idx]}%** (`{tl['vol_bbl'][idx]:,.0f} BBL`) · Hydrostatic Head: **{tl['hydro_psi'][idx]} PSI**\n"
-                f"- Net Flow: `{tl['net_bpcd'][idx]:+.1f} BPCD` (from `pandapipes` zone balance)",
+                f"- Geometry: `{t['diam_m']} m` Ø × `{t['height_m']} m` H (`{cap_v:,.0f} {vol_unit}` capacity)\n"
+                f"- Live Fill: **{tl['levels_pct'][idx]}%** (`{vol_v:,.0f} {vol_unit}`) · Hydrostatic Head: **{tl['hydro_psi'][idx]} PSI**\n"
+                f"- Net Flow: `{tl['net_bpcd'][idx]:+.1f} {flow_unit}` (from `pandapipes` zone balance)",
                 actions,
             )
 
     # 2. Camera / FLIR / sensor feed lookup
-    if any(k in ql for k in ("camera", "cam", "flir", "video", "cctv", "feed", "sensor", "h2s", "vibration", "walkway")):
+    if any(k in ql for k in ("camera", "cam", "flir", "video", "cctv", "feed", "sensor", "h2s", "ch4", "vibration", "walkway")):
         matched = None
         for f in feeds:
             if f["id"].lower() in ql or f["unit_id"].lower() in ql or any(w in ql for w in f["name"].lower().split() if len(w) > 3):
                 matched = f
                 break
         if matched is None:
-            cue_id = feeds_bundle.get("recommended_cue_feed", "CAM-FLARE-IR")
+            cue_id = feeds_bundle.get("recommended_cue_feed")
             matched = next((f for f in feeds if f["id"] == cue_id), feeds[0] if feeds else None)
         if matched:
             actions.append({"type": "open_camera", "feed_id": matched["id"]})
@@ -602,21 +592,23 @@ def _deterministic_answer(
                     f"\n- Native FMI 2.0 FMU (`VPS5HeaterCDU.fmu`): Coil `{heater['coil_out_f']}°F`, "
                     f"Tube Skin `{heater['tube_skin_f']}°F`, Duty `{heater['duty_mw']} MW`, Eff `{heater['thermal_eff']*100:.1f}%`"
                 )
+            temp_str = f"**{u['temp_c']}°C** (`{u['temp_k']} K`)" if (u.get("temp_c") is not None and flow_unit != "BPCD") else f"**{u['temp_f']}°F** (`{u['temp_k']} K`)"
             return (
                 f"**{uid}** is currently **{u['status']}** (SimTime `{clk.get('sim_hours', 0):.2f} h`):\n"
-                f"- Throughput: **{u['flow_bpcd']:,.0f} BPCD**\n"
-                f"- Temp / Pressure: **{u['temp_f']}°F** (`{u['temp_k']} K`) · **{u['press_bar']} bar** (`{u['press_psig']} psig`)"
+                f"- Throughput: **{u.get('flow_rate', u.get('flow_bpcd', 0)):,.1f} {flow_unit}**\n"
+                f"- Temp / Pressure: {temp_str} · **{u['press_bar']} bar**"
                 + extra,
                 actions,
             )
 
     # 4. Ullage / tank farm horizons
     if any(k in ql for k in ("ullage", "tank", "horizon", "fill", "inventory", "high-high", "hh")):
-        lines = ["| Zone | Fill % | Net BPCD | Horizon |", "| --- | --- | --- | --- |"]
+        lines = [f"| Zone | Fill % | Net {flow_unit} | Horizon |", "| --- | --- | --- | --- |"]
         for zk, z in zb.items():
             h_str = f"HH {z['hours_to_hh_90']}h" if z.get("hours_to_hh_90") is not None else (f"LL {z['hours_to_ll_15']}h" if z.get("hours_to_ll_15") is not None else "Balanced")
-            lines.append(f"| **{zk}** ({z['tank_count']}) | `{z['fill_pct']}%` | `{z['net_flow_bpcd']:+,.0f}` | {h_str} |")
-        return f"**182 OSM Storage Tanks — Live Zone Ullage (Mass Closure Err `{util.get('mass_closure_err_pct')}%`):**\n\n" + "\n".join(lines), actions
+            lines.append(f"| **{z.get('label', zk)}** ({z['tank_count']}) | `{z['fill_pct']}%` | `{z['net_flow_bpcd']:+,.1f}` | {h_str} |")
+        t_cnt = (state.get("tanks") or {}).get("count", 0)
+        return f"**{t_cnt} OSM Storage Tanks — Live Zone Ullage (Mass Closure Err `{util.get('mass_closure_err_pct')}%`):**\n\n" + "\n".join(lines), actions
 
     # 5. Pipes / hydraulics
     if any(k in ql for k in ("pipe", "hydraulic", "pressure", "dp", "valve", "pandapipes", "roughness")):
@@ -624,7 +616,7 @@ def _deterministic_answer(
         lines = [f"- `{p['id']}`: ΔP `{p['dp_bar']} bar`, flow `{p['mdot_kg_s']} kg/s`, v `{p['velocity_m_s']} m/s`" for p in trunks]
         hyd = state.get("hydraulics") or {}
         return (
-            f"**`pandapipes` Darcy-Weisbach Network** (converged={hyd.get('converged')}, open valves `{hyd.get('open_valves')}/{hyd.get('valve_count')}`, roughness `{hyd.get('pipe_roughness_mm')} mm`):\n"
+            f"**`pandapipes` Darcy-Weisbach Network** (converged={hyd.get('converged')}, roughness `{hyd.get('roughness_mm', hyd.get('pipe_roughness_mm'))} mm`):\n"
             + "\n".join(lines),
             actions,
         )
@@ -637,7 +629,7 @@ def _deterministic_answer(
         if alerts:
             rows = [f"- **{a['id']} [{a['severity']} · MITRE {a['mitre_ics']}]** {a['title']}: {a['detail']}" for a in alerts]
             return f"**Physics-Residual IDS — `{len(alerts)}` Active Alert(s):**\n" + "\n".join(rows), actions
-        return "**Physics-Residual IDS Status: NOMINAL** — 0 active spoofing, unauthorized write, coking, or hazardous plume alerts.", actions
+        return "**Physics-Residual IDS Status: NOMINAL** — 0 active spoofing, unauthorized write, or process safety alerts.", actions
 
     if any(k in ql for k in ("modbus", "opc", "audit", "tag", "plc", "dcs", "coil", "write")):
         evs = (ot_audit.get("events") or [])[-5:]
@@ -649,10 +641,11 @@ def _deterministic_answer(
         )
 
     # 7. Plume / flare / wind / Warp
-    if any(k in ql for k in ("plume", "flare", "wind", "warp", "dispersion", "emission")):
+    if any(k in ql for k in ("plume", "flare", "wind", "warp", "dispersion", "emission", "vapor")):
         return (
             f"**NVIDIA Warp 1.20 3D Advection-Diffusion Plume ({plume.get('device', 'cpu')}, `{plume.get('kernel_us')} µs`):**\n"
-            f"- Flare Relief (`FL-MAIN`): `{util.get('flare_mscfh')} MSCFH`\n"
+            f"- Species / Mode: `{plume.get('species', 'H2S / SO2')}` (`{plume.get('buoyancy_mode', 'buoyant_flare')}`)\n"
+            f"- Relief / Emission Rate: `{util.get('flare_mscfh')} MSCFH`\n"
             f"- Wind: `{plume.get('wind_ms')} m/s` from `{plume.get('wind_dir_deg')}°`\n"
             f"- Peak Concentration: **{plume.get('max_conc_ppm')} ppm** · Downwind Extent: **{plume.get('plume_extent_m')} m** (`{plume.get('active_voxels')}` active voxels)",
             actions,
@@ -665,20 +658,19 @@ def _deterministic_answer(
             a, b = hist[0], hist[-1]
             return (
                 f"**Rolling Process History ({len(hist)} samples, `{a['sim_h']}h → {b['sim_h']}h`):**\n"
-                f"- North Crude Fill: `{a['crude_pct']}% → {b['crude_pct']}%` (`{b['crude_pct'] - a['crude_pct']:+.2f}%`)\n"
-                f"- South Export Fill: `{a['export_pct']}% → {b['export_pct']}%` (`{b['export_pct'] - a['export_pct']:+.2f}%`)\n"
-                f"- VPS-5 Tube Skin: `{a['vps5_skin_f']}°F → {b['vps5_skin_f']}°F` · Plume Peak: `{b['plume_ppm']} ppm`",
+                f"- Primary Series (`s1`): `{a.get('s1', a.get('crude_pct'))} → {b.get('s1', b.get('crude_pct'))}`\n"
+                f"- Secondary Series (`s2`): `{a.get('s2', a.get('export_pct'))} → {b.get('s2', b.get('export_pct'))}`\n"
+                f"- Thermal Series (`s3`): `{a.get('s3', a.get('vps5_skin_f'))} → {b.get('s3', b.get('vps5_skin_f'))}` · Plume Peak: `{b.get('plume_ppm', 0)} ppm`",
                 actions,
             )
         return "History buffer is accumulating — advance `SimClock` (`60x`/`600x` or `+1h`) to record trend deltas.", actions
 
-    # 9. Default briefing
-    cuts = eos.get("cuts_mass_frac") or {}
+    # 9. Site-agnostic default briefing driven by `ui_cards`
+    cards = (state.get("ui_cards") or {}).get("eos_cards", []) + (state.get("ui_cards") or {}).get("physics_cards", [])
+    card_lines = [f"- **{c['k']}**: `{c['v']}`" for c in cards[:6]]
     return (
-        f"**Motiva Port Arthur Live Briefing** (SimTime `{clk.get('sim_hours', 0):.2f} h` @ `{clk.get('sim_speed')}x`):\n"
-        f"- Crude Charge: **{util.get('crude_charge_bpcd', 0):,.0f} BPCD** (`{util.get('crude_api')}° API`, ρ `{util.get('crude_rho_kg_m3')} kg/m³`, offline: `{state.get('offline_units') or 'none'}`)\n"
-        f"- 5-Stage PRMIX Cuts: Naphtha `{(cuts.get('naphtha',0)*100):.1f}%`, Jet `{(cuts.get('kerosene_jet',0)*100):.1f}%`, Diesel `{(cuts.get('diesel',0)*100):.1f}%`, VGO `{(cuts.get('vgo',0)*100):.1f}%`, Resid `{(cuts.get('vac_resid',0)*100):.1f}%`\n"
-        f"- North Crude Tank Farm: `{(zb.get('crude') or {}).get('fill_pct')}%` · VPS-5 FMU Skin: `{heater.get('tube_skin_f')}°F` · Warp Plume: `{plume.get('max_conc_ppm')} ppm`",
+        f"**{site_name} Live Briefing** (SimTime `{clk.get('sim_hours', 0):.2f} h` @ `{clk.get('sim_speed')}x`, offline: `{state.get('offline_units') or 'none'}`):\n"
+        + "\n".join(card_lines),
         actions,
     )
 
@@ -692,20 +684,22 @@ def _build_compact_snapshot(
     clk = state.get("clock") or {}
     util = state.get("utilities") or {}
     zb = state.get("zone_balances") or {}
-    ht = (state.get("fmu") or {}).get("vps5_fired_heater") or {}
     pl = state.get("plume") or {}
+    flow_unit = state.get("flow_unit") or "BPCD"
+    cards = (state.get("ui_cards") or {}).get("eos_cards", []) + (state.get("ui_cards") or {}).get("physics_cards", [])
+    card_str = "; ".join(f"{c['k']}={c['v']}" for c in cards)
     zone_lines = "; ".join(
-        f"{zk}={z.get('fill_pct')}% ({z.get('net_flow_bpcd'):+.0f} BPCD, HH={z.get('hours_to_hh_90')}h, LL={z.get('hours_to_ll_15')}h)"
+        f"{zk}={z.get('fill_pct')}% ({z.get('net_flow_bpcd'):+.0f} {flow_unit}, HH={z.get('hours_to_hh_90')}h, LL={z.get('hours_to_ll_15')}h)"
         for zk, z in zb.items()
     )
     feed_lines = "; ".join(f"{f['id']}: {f['primary_metric']}" for f in feeds_bundle.get("feeds", []))
     return "\n".join(
         [
+            f"SITE: {state.get('site_name')} ({state.get('facility_type')})",
             f"CLOCK: sim_h={clk.get('sim_hours', 0):.2f}h speed={clk.get('sim_speed')}x offline={state.get('offline_units') or 'none'}",
-            f"PLANT: charge={util.get('crude_charge_bpcd', 0):,.0f} BPCD, api={util.get('crude_api')}°, export={util.get('export_actual_bpcd', 0):,.0f} BPCD",
+            f"KPIS: {card_str}",
             f"TANKS: {zone_lines}",
-            f"VPS5_FMU: online={ht.get('online')} coil={ht.get('coil_out_f')}°F skin={ht.get('tube_skin_f')}°F duty={ht.get('duty_mw')}MW",
-            f"PLUME: flare={util.get('flare_mscfh')} MSCFH, max={pl.get('max_conc_ppm')} ppm",
+            f"PLUME: species={pl.get('species', 'H2S/SO2')} mode={pl.get('buoyancy_mode')} flare={util.get('flare_mscfh')} MSCFH max={pl.get('max_conc_ppm')} ppm",
             f"FEEDS: {feed_lines}",
             f"OT_AUDIT: count={ot_audit.get('count', 0)}",
         ]

@@ -718,38 +718,17 @@ function renderLiveCameraCanvas() {
       ctx.strokeRect(gx, gy, gw, gh);
       ctx.fillStyle = "#f8fafc";
       ctx.font = "9px ui-monospace, Menlo, monospace";
-      const isCryo = f.telemetry?.mche_out_c != null;
-      const hiLabel = isCryo
-        ? "+25°C"
-        : (f.render_mode === "flir_heater"
-          ? `${Number(f.telemetry?.tube_skin_f || 745).toFixed(0)}°F`
-          : `${Number(f.telemetry?.flare_temp_f || 520).toFixed(0)}°F`);
-      const loLabel = isCryo ? `${Number(f.telemetry.mche_out_c).toFixed(0)}°C` : "80°F";
+      const [loLabel, hiLabel] = Array.isArray(f.flir_range) && f.flir_range.length === 2 ? f.flir_range : ["80°F", "520°F"];
       ctx.fillText(hiLabel, gx - 38, gy + 8);
       ctx.fillText(loLabel, gx - 38, gy + gh);
     }
 
-    // Bottom live solver telemetry strip (site-aware: uses site-specific telemetry or primary_metric)
+    // Bottom live solver telemetry strip (100% site-driven from `f.hud_strip`)
     ctx.fillStyle = "rgba(2, 6, 23, 0.72)";
     ctx.fillRect(10, H - 34, W - 20, 24);
     ctx.fillStyle = f.alarm ? "#fca5a5" : "#e2e8f0";
     ctx.font = "11px ui-monospace, Menlo, monospace";
-    let strip = `${f.id} · ${f.primary_metric}`;
-    if (f.render_mode === "flir_flare" && f.telemetry?.wind_mph != null) {
-      strip = `FLARE ${f.telemetry.flare_mscfh ?? 0} MSCFH · PLUME ${f.telemetry.plume_max_ppm ?? 0} ppm · WIND ${f.telemetry.wind_mph} mph @ ${f.telemetry.wind_dir_deg ?? 155}°`;
-    } else if (f.render_mode === "flir_heater" && f.telemetry?.coil_out_f != null) {
-      strip = `COIL ${f.telemetry.coil_out_f}°F · SKIN ${f.telemetry.tube_skin_f ?? 0}°F · DUTY ${f.telemetry.duty_mw ?? 0} MW · FOUL ${f.telemetry.fouling_factor ?? 0}`;
-    } else if (f.render_mode === "cctv_tank_walkway" && f.telemetry?.zone_mmbbl != null) {
-      strip = `CRUDE ZONE ${f.telemetry.zone_fill_pct ?? 0}% (${f.telemetry.zone_mmbbl} MMBBL) · NET ${fmt(f.telemetry.net_flow_bpcd ?? 0)} BPCD · HEAD ${f.telemetry.max_hydro_psi ?? 0} PSI`;
-    } else if (f.render_mode === "cctv_manifold" && f.telemetry?.export_bpcd != null) {
-      strip = `EXPORT ${fmt(f.telemetry.export_bpcd)} BPCD · SOUTH TANK FARM ${f.telemetry.export_fill_pct ?? 0}%`;
-    } else if (f.telemetry?.mche_out_c != null) {
-      strip = `MCHE OUT ${f.telemetry.mche_out_c}°C · DUTY ${f.telemetry.mche_duty_mw ?? 0} MW · K-502 SM ${f.telemetry.k502_surge_margin_pct ?? 0}%`;
-    } else if (f.telemetry?.loading_m3h != null) {
-      strip = `BERTH LOADING ${fmt(f.telemetry.loading_m3h)} m³/h · ARM ${f.telemetry.arm_press_bar ?? 0} bar · ESD ${f.telemetry.esd_armed ? "ARMED" : "BYPASSED"}`;
-    } else if (f.telemetry?.tank_press_bar != null) {
-      strip = `LNG TANKS ${f.telemetry.fill_pct ?? 0}% · PRESS ${f.telemetry.tank_press_bar} bar · BOG ${f.telemetry.bog_kg_s ?? 0} kg/s`;
-    }
+    const strip = f.hud_strip || `${f.id} · ${f.primary_metric}`;
     ctx.fillText(strip, 18, H - 18);
   } else {
     // Opaque oscilloscope / waveform display for non-optical IIoT edge sensors
@@ -783,6 +762,9 @@ function updatePlume3D(plume) {
     return;
   }
   const dummy = new THREE.Object3D();
+  const baseCol = new THREE.Color(plume.color_hex || state.profile?.ui_schema?.plume_color || "#f97316");
+  const baseHsl = { h: 0.08, s: 0.95, l: 0.55 };
+  baseCol.getHSL(baseHsl);
   const col = new THREE.Color();
   const maxPpm = Math.max(1.0, plume.max_conc_ppm || 1.0);
   const voxels = plume.voxels.slice(0, 400);
@@ -793,7 +775,7 @@ function updatePlume3D(plume) {
     dummy.scale.set(s, s * 0.65, s);
     dummy.updateMatrix();
     instPlume.setMatrixAt(idx, dummy.matrix);
-    col.setHSL(0.08 - frac * 0.08, 0.95, 0.55);
+    col.setHSL((baseHsl.h - frac * 0.05 + 1.0) % 1.0, Math.min(1.0, baseHsl.s), Math.max(0.38, Math.min(0.75, baseHsl.l + (0.5 - frac) * 0.14)));
     instPlume.setColorAt(idx, col);
   });
   instPlume.count = voxels.length;
@@ -1026,6 +1008,9 @@ function renderInspector() {
   const body = document.getElementById("inspector-body");
   if (!state.live || !state.profile) return;
 
+  const flowUnit = state.profile?.ui_schema?.flow_unit || state.live?.flow_unit || "BPCD";
+  const volUnit = state.profile?.ui_schema?.volume_unit || state.live?.volume_unit || "BBL";
+
   if (state.selectedUnit) {
     const u = state.profile.units.find((x) => x.id === state.selectedUnit);
     const st = state.live.units?.[state.selectedUnit];
@@ -1036,10 +1021,12 @@ function renderInspector() {
     const skidBtn = unitSkid
       ? `<div style="grid-column:1/-1;margin-top:4px;"><button id="btn-insp-open-skid" class="btn-accent btn-xs">⚙ Open ${u.id} Equipment Skid P&ID (${unitSkid.summary?.asset_count || 10} Assets)</button></div>`
       : "";
+    const flowVal = st.flow_rate ?? st.flow_bpcd ?? 0;
+    const tempDisplay = st.temp_c != null && flowUnit !== "BPCD" ? `${st.temp_c}°C (${st.temp_k} K)` : `${st.temp_f}°F (${st.temp_k} K)`;
     body.innerHTML = `
       <div>Status: <strong>${st.status}</strong> (${u.category})</div>
-      <div>Flow: <strong>${fmt(st.flow_bpcd)} BPCD</strong> (Rated ${fmt(u.rated_bpcd)})</div>
-      <div>Temp: <strong>${st.temp_f}°F</strong> (${st.temp_k} K) · Press: <strong>${st.press_bar} bar</strong></div>
+      <div>Flow: <strong>${fmt(flowVal)} ${flowUnit}</strong> (Rated ${fmt(u.rated_capacity ?? u.rated_bpcd)})</div>
+      <div>Temp: <strong>${tempDisplay}</strong> · Press: <strong>${st.press_bar} bar</strong></div>
       <div>Thermal Mass: <strong>${u.thermal_mass_mj_k} MJ/K</strong> · Power: <strong>${u.electrical_mw} MW</strong></div>
       ${skidBtn}
     `;
@@ -1051,11 +1038,13 @@ function renderInspector() {
     if (!t || !tk) return;
     card.style.display = "block";
     title.textContent = `Tank #${idx} · OSM ${t.osm_id}`;
+    const capVal = volUnit === "m³" ? (t.cap_m3 ?? Math.round((t.cap_bbl || 0) * 0.158987)) : t.cap_bbl;
+    const volVal = volUnit === "m³" && tk.vol_m3 ? tk.vol_m3[idx] : tk.vol_bbl[idx];
     body.innerHTML = `
       <div>Zone: <strong>${t.zone}</strong></div>
-      <div>Dimensions: <strong>${t.diam_m} m Ø × ${t.height_m} m H</strong> (${fmt(t.cap_bbl)} BBL)</div>
-      <div>Live Fill: <strong>${tk.levels_pct[idx]}%</strong> (${fmt(tk.vol_bbl[idx])} BBL)</div>
-      <div>Hydrostatic Head: <strong>${tk.hydro_psi[idx]} PSI</strong> · Net: <strong>${tk.net_bpcd[idx]} BPCD</strong></div>
+      <div>Dimensions: <strong>${t.diam_m} m Ø × ${t.height_m} m H</strong> (${fmt(capVal)} ${volUnit})</div>
+      <div>Live Fill: <strong>${tk.levels_pct[idx]}%</strong> (${fmt(volVal)} ${volUnit})</div>
+      <div>Hydrostatic Head: <strong>${tk.hydro_psi[idx]} PSI</strong> · Net: <strong>${tk.net_bpcd[idx]} ${flowUnit}</strong></div>
     `;
   }
 }

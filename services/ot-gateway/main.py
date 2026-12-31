@@ -273,25 +273,45 @@ async def run_gateway():
     await opc_server.init()
     opc_server.set_endpoint(f"opc.tcp://0.0.0.0:{OPCUA_PORT}/gcc/industrial-twin")
     opc_server.set_server_name("Gulf Coast Cyber Industrial Twin OPC-UA")
-    idx = await opc_server.register_namespace("urn:gulfcoastcyber:motiva:industrial-twin")
-    plant_obj = await opc_server.nodes.objects.add_object(idx, "MotivaPortArthur")
+    idx = await opc_server.register_namespace("urn:gulfcoastcyber:industrial-twin")
+    plant_obj = await opc_server.nodes.objects.add_object(idx, "ActiveFacility")
     cmd_obj = await plant_obj.add_object(idx, "Commands")
+    # Backward-compatible Motiva alias object mirroring the canonical registers
+    legacy_obj = await opc_server.nodes.objects.add_object(idx, "MotivaPortArthur")
 
-    nodes = {
+    canonical_nodes = {
+        "ActiveSiteId": await plant_obj.add_variable(idx, "ActiveSiteId", "motiva_port_arthur"),
         "SimTimeSec": await plant_obj.add_variable(idx, "SimTimeSec", 0.0),
         "SimSpeed": await plant_obj.add_variable(idx, "SimSpeed", 60.0),
-        "CrudeChargeBPCD": await plant_obj.add_variable(idx, "CrudeChargeBPCD", 656400.0),
-        "CrudeAPI": await plant_obj.add_variable(idx, "CrudeAPI", 31.5),
-        "CrudeRhoKgM3": await plant_obj.add_variable(idx, "CrudeRhoKgM3", 868.0),
-        "CogenMW": await plant_obj.add_variable(idx, "CogenMW", 183.0),
-        "SteamEnthalpyKJkg": await plant_obj.add_variable(idx, "SteamEnthalpyKJkg", 3310.0),
-        "FlareMSCFH": await plant_obj.add_variable(idx, "FlareMSCFH", 14.0),
-        "CrudeZoneFillPct": await plant_obj.add_variable(idx, "CrudeZoneFillPct", 58.0),
-        "ExportZoneFillPct": await plant_obj.add_variable(idx, "ExportZoneFillPct", 58.0),
-        "VPS5CoilOutF": await plant_obj.add_variable(idx, "VPS5CoilOutF", 684.0),
-        "VPS5TubeSkinF": await plant_obj.add_variable(idx, "VPS5TubeSkinF", 745.0),
+        "PrimaryFeedRate": await plant_obj.add_variable(idx, "PrimaryFeedRate", 656400.0),
+        "PrimaryQuality": await plant_obj.add_variable(idx, "PrimaryQuality", 31.5),
+        "PrimaryDensityKgM3": await plant_obj.add_variable(idx, "PrimaryDensityKgM3", 868.0),
+        "PowerGenMW": await plant_obj.add_variable(idx, "PowerGenMW", 183.0),
+        "UtilityEnthalpyKJkg": await plant_obj.add_variable(idx, "UtilityEnthalpyKJkg", 3310.0),
+        "ReliefRateMSCFH": await plant_obj.add_variable(idx, "ReliefRateMSCFH", 14.0),
+        "PrimaryStorageFillPct": await plant_obj.add_variable(idx, "PrimaryStorageFillPct", 58.0),
+        "SecondaryStorageFillPct": await plant_obj.add_variable(idx, "SecondaryStorageFillPct", 58.0),
+        "PrimaryThermalPV": await plant_obj.add_variable(idx, "PrimaryThermalPV", 684.0),
+        "PrimarySafetyPV": await plant_obj.add_variable(idx, "PrimarySafetyPV", 745.0),
         "PlumeMaxPPM": await plant_obj.add_variable(idx, "PlumeMaxPPM", 0.0),
         "MassClosureErrPct": await plant_obj.add_variable(idx, "MassClosureErrPct", 0.0),
+    }
+
+    nodes = {
+        "SimTimeSec": await legacy_obj.add_variable(idx, "SimTimeSec", 0.0),
+        "SimSpeed": await legacy_obj.add_variable(idx, "SimSpeed", 60.0),
+        "CrudeChargeBPCD": await legacy_obj.add_variable(idx, "CrudeChargeBPCD", 656400.0),
+        "CrudeAPI": await legacy_obj.add_variable(idx, "CrudeAPI", 31.5),
+        "CrudeRhoKgM3": await legacy_obj.add_variable(idx, "CrudeRhoKgM3", 868.0),
+        "CogenMW": await legacy_obj.add_variable(idx, "CogenMW", 183.0),
+        "SteamEnthalpyKJkg": await legacy_obj.add_variable(idx, "SteamEnthalpyKJkg", 3310.0),
+        "FlareMSCFH": await legacy_obj.add_variable(idx, "FlareMSCFH", 14.0),
+        "CrudeZoneFillPct": await legacy_obj.add_variable(idx, "CrudeZoneFillPct", 58.0),
+        "ExportZoneFillPct": await legacy_obj.add_variable(idx, "ExportZoneFillPct", 58.0),
+        "VPS5CoilOutF": await legacy_obj.add_variable(idx, "VPS5CoilOutF", 684.0),
+        "VPS5TubeSkinF": await legacy_obj.add_variable(idx, "VPS5TubeSkinF", 745.0),
+        "PlumeMaxPPM": await legacy_obj.add_variable(idx, "PlumeMaxPPM", 0.0),
+        "MassClosureErrPct": await legacy_obj.add_variable(idx, "MassClosureErrPct", 0.0),
     }
 
     cmd_nodes = {
@@ -314,6 +334,7 @@ async def run_gateway():
 
     async with opc_server:
         gateway_status["status"] = "ok"
+        gateway_status["opcua_canonical_nodes"] = list(canonical_nodes.keys())
         gateway_status["opcua_nodes"] = list(nodes.keys())
         gateway_status["opcua_writable_commands"] = list(cmd_nodes.keys())
         gateway_status["modbus_coils"] = {f"COIL_{i+1:05d}": u for i, u in enumerate(COIL_UNIT_MAP)}
@@ -410,6 +431,26 @@ async def run_gateway():
 
                         for k, v in ot_vals.items():
                             await nodes[k].write_value(v)
+
+                        canonical_map = {
+                            "ActiveSiteId": str(ACTIVE_OT_MANIFEST.get("site_id", "motiva_port_arthur")),
+                            "SimTimeSec": ot_vals["SimTimeSec"],
+                            "SimSpeed": ot_vals["SimSpeed"],
+                            "PrimaryFeedRate": ot_vals["CrudeChargeBPCD"],
+                            "PrimaryQuality": ot_vals["CrudeAPI"],
+                            "PrimaryDensityKgM3": ot_vals["CrudeRhoKgM3"],
+                            "PowerGenMW": ot_vals["CogenMW"],
+                            "UtilityEnthalpyKJkg": ot_vals["SteamEnthalpyKJkg"],
+                            "ReliefRateMSCFH": ot_vals["FlareMSCFH"],
+                            "PrimaryStorageFillPct": ot_vals["CrudeZoneFillPct"],
+                            "SecondaryStorageFillPct": ot_vals["ExportZoneFillPct"],
+                            "PrimaryThermalPV": ot_vals["VPS5CoilOutF"],
+                            "PrimarySafetyPV": ot_vals["VPS5TubeSkinF"],
+                            "PlumeMaxPPM": ot_vals["PlumeMaxPPM"],
+                            "MassClosureErrPct": ot_vals["MassClosureErrPct"],
+                        }
+                        for ck, cv in canonical_map.items():
+                            await canonical_nodes[ck].write_value(cv)
 
                         # Keep command mirror synchronized when no external OPC-UA write occurred this cycle
                         if not opc_ctrl and not opc_clk:

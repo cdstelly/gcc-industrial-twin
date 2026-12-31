@@ -87,6 +87,9 @@ def build_simready_usda(
         "    {",
     ]
 
+    flow_unit = str((live_state or {}).get("flow_unit") or "BPCD")
+    volume_unit = str((live_state or {}).get("volume_unit") or "BBL")
+
     for u in units:
         prim = _clean_prim_name(u["id"])
         mx, mz = u.get("meters_xy", [0.0, 0.0])
@@ -94,6 +97,8 @@ def build_simready_usda(
         h = round(float(u.get("real_height_m", 40.0)), 2)
         st = unit_states.get(u["id"]) or {}
         rels = outlets_by_unit.get(prim, [])
+        flow_val = float(st.get("flow_rate", st.get("flow_bpcd", 0.0)))
+        rated_val = float(u.get("rated_capacity", u.get("rated_bpcd", 0.0)))
 
         lines.extend(
             [
@@ -108,11 +113,14 @@ def build_simready_usda(
                 f'            custom string simready:unitName = "{u["name"]}"',
                 f'            custom string simready:category = "{u["category"]}"',
                 f'            custom string simready:tankZone = "{u.get("tank_zone", "process")}"',
+                f'            custom string simready:flowUnit = "{flow_unit}"',
+                f"            custom double simready:ratedCapacity = {rated_val}",
                 f"            custom double simready:ratedCapacityBPCD = {float(u.get('rated_bpcd', 0.0))}",
                 f"            custom double simready:designTempK = {float(u.get('design_temp_k', 580.0))}",
                 f"            custom double simready:designPressBar = {float(u.get('design_press_bar', 15.0))}",
                 f"            custom double simready:thermalMassMJPerK = {float(u.get('thermal_mass_mj_k', 250.0))}",
                 f"            custom double simready:electricalMW = {float(u.get('electrical_mw', 4.5))}",
+                f"            custom double physics:flowRate = {flow_val:.2f}",
                 f"            custom double physics:flowBPCD = {float(st.get('flow_bpcd', 0.0)):.2f}",
                 f"            custom double physics:tempK = {float(st.get('temp_k', u.get('design_temp_k', 580.0))):.2f}",
                 f"            custom double physics:pressBar = {float(st.get('press_bar', u.get('design_press_bar', 15.0))):.3f}",
@@ -172,6 +180,8 @@ def build_simready_usda(
                 f"            custom int simready:tankIndex = {idx}",
                 f'            custom string simready:zone = "{t.get("zone", "Tank Farm")}"',
                 f'            custom string simready:zoneKey = "{t.get("zone_key", "crude")}"',
+                f'            custom string simready:volumeUnit = "{volume_unit}"',
+                f"            custom double simready:capacityM3 = {float(t.get('cap_m3', float(t.get('cap_bbl', 0.0)) * 0.158987)):.1f}",
                 f"            custom double simready:capacityBBL = {float(t.get('cap_bbl', 0.0)):.1f}",
                 f"            custom double physics:levelPct = {lvl:.2f}",
                 f"            custom double physics:hydrostaticPSI = {psi:.3f}",

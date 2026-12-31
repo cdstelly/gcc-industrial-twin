@@ -117,6 +117,10 @@ class WarpPlumeSolver:
         meters_per_scene_unit: float = METERS_PER_SCENE_UNIT,
         source_elev_m: float = 115.0,
         buoyancy_mode: str = "buoyant_flare",
+        species: str = "H2S / SO2",
+        color_hex: str = "#f97316",
+        erpg2_ppm: float = 30.0,
+        idlh_ppm: float = 100.0,
     ) -> Dict[str, Any]:
         # Convert meteorological wind direction (degrees FROM North clockwise) into velocity vector (ux East, uz South)
         wind_ms = max(0.5, wind_mph * 0.44704)
@@ -228,6 +232,12 @@ class WarpPlumeSolver:
             "solver": f"NVIDIA Warp {self.warp_version} 3D Advection-Diffusion PDE",
             "device": self.device,
             "buoyancy_mode": buoyancy_mode,
+            "species": species,
+            "color_hex": color_hex,
+            "erpg2_ppm": erpg2_ppm,
+            "idlh_ppm": idlh_ppm,
+            "source_xy_m": [round(source_x_m, 1), round(source_z_m, 1)],
+            "source_elev_m": round(source_elev_m, 1),
             "domain_span_m": span_m,
             "grid_dims": [NX, NY, NZ],
             "kernel_us": self.last_kernel_us,
