@@ -718,27 +718,37 @@ function renderLiveCameraCanvas() {
       ctx.strokeRect(gx, gy, gw, gh);
       ctx.fillStyle = "#f8fafc";
       ctx.font = "9px ui-monospace, Menlo, monospace";
-      const hiLabel = f.render_mode === "flir_heater"
-        ? `${Number(f.telemetry?.tube_skin_f || 745).toFixed(0)}°F`
-        : `${Number(f.telemetry?.flare_temp_f || 520).toFixed(0)}°F`;
-      ctx.fillText(hiLabel, gx - 34, gy + 8);
-      ctx.fillText("80°F", gx - 26, gy + gh);
+      const isCryo = f.telemetry?.mche_out_c != null;
+      const hiLabel = isCryo
+        ? "+25°C"
+        : (f.render_mode === "flir_heater"
+          ? `${Number(f.telemetry?.tube_skin_f || 745).toFixed(0)}°F`
+          : `${Number(f.telemetry?.flare_temp_f || 520).toFixed(0)}°F`);
+      const loLabel = isCryo ? `${Number(f.telemetry.mche_out_c).toFixed(0)}°C` : "80°F";
+      ctx.fillText(hiLabel, gx - 38, gy + 8);
+      ctx.fillText(loLabel, gx - 38, gy + gh);
     }
 
-    // Bottom live solver telemetry strip
+    // Bottom live solver telemetry strip (site-aware: uses site-specific telemetry or primary_metric)
     ctx.fillStyle = "rgba(2, 6, 23, 0.72)";
     ctx.fillRect(10, H - 34, W - 20, 24);
     ctx.fillStyle = f.alarm ? "#fca5a5" : "#e2e8f0";
     ctx.font = "11px ui-monospace, Menlo, monospace";
-    let strip = `${f.primary_metric}`;
-    if (f.render_mode === "flir_flare") {
-      strip = `FLARE ${f.telemetry?.flare_mscfh ?? 0} MSCFH · PLUME ${f.telemetry?.plume_max_ppm ?? 0} ppm · WIND ${f.telemetry?.wind_mph ?? 10} mph @ ${f.telemetry?.wind_dir_deg ?? 155}°`;
-    } else if (f.render_mode === "flir_heater") {
-      strip = `COIL ${f.telemetry?.coil_out_f ?? 0}°F · SKIN ${f.telemetry?.tube_skin_f ?? 0}°F · DUTY ${f.telemetry?.duty_mw ?? 0} MW · FOUL ${f.telemetry?.fouling_factor ?? 0}`;
-    } else if (f.render_mode === "cctv_tank_walkway") {
-      strip = `CRUDE ZONE ${f.telemetry?.zone_fill_pct ?? 0}% (${f.telemetry?.zone_mmbbl ?? 0} MMBBL) · NET ${fmt(f.telemetry?.net_flow_bpcd ?? 0)} BPCD · HEAD ${f.telemetry?.max_hydro_psi ?? 0} PSI`;
-    } else if (f.render_mode === "cctv_manifold") {
-      strip = `EXPORT ${fmt(f.telemetry?.export_bpcd ?? 0)} BPCD · SOUTH TANK FARM ${f.telemetry?.export_fill_pct ?? 0}%`;
+    let strip = `${f.id} · ${f.primary_metric}`;
+    if (f.render_mode === "flir_flare" && f.telemetry?.wind_mph != null) {
+      strip = `FLARE ${f.telemetry.flare_mscfh ?? 0} MSCFH · PLUME ${f.telemetry.plume_max_ppm ?? 0} ppm · WIND ${f.telemetry.wind_mph} mph @ ${f.telemetry.wind_dir_deg ?? 155}°`;
+    } else if (f.render_mode === "flir_heater" && f.telemetry?.coil_out_f != null) {
+      strip = `COIL ${f.telemetry.coil_out_f}°F · SKIN ${f.telemetry.tube_skin_f ?? 0}°F · DUTY ${f.telemetry.duty_mw ?? 0} MW · FOUL ${f.telemetry.fouling_factor ?? 0}`;
+    } else if (f.render_mode === "cctv_tank_walkway" && f.telemetry?.zone_mmbbl != null) {
+      strip = `CRUDE ZONE ${f.telemetry.zone_fill_pct ?? 0}% (${f.telemetry.zone_mmbbl} MMBBL) · NET ${fmt(f.telemetry.net_flow_bpcd ?? 0)} BPCD · HEAD ${f.telemetry.max_hydro_psi ?? 0} PSI`;
+    } else if (f.render_mode === "cctv_manifold" && f.telemetry?.export_bpcd != null) {
+      strip = `EXPORT ${fmt(f.telemetry.export_bpcd)} BPCD · SOUTH TANK FARM ${f.telemetry.export_fill_pct ?? 0}%`;
+    } else if (f.telemetry?.mche_out_c != null) {
+      strip = `MCHE OUT ${f.telemetry.mche_out_c}°C · DUTY ${f.telemetry.mche_duty_mw ?? 0} MW · K-502 SM ${f.telemetry.k502_surge_margin_pct ?? 0}%`;
+    } else if (f.telemetry?.loading_m3h != null) {
+      strip = `BERTH LOADING ${fmt(f.telemetry.loading_m3h)} m³/h · ARM ${f.telemetry.arm_press_bar ?? 0} bar · ESD ${f.telemetry.esd_armed ? "ARMED" : "BYPASSED"}`;
+    } else if (f.telemetry?.tank_press_bar != null) {
+      strip = `LNG TANKS ${f.telemetry.fill_pct ?? 0}% · PRESS ${f.telemetry.tank_press_bar} bar · BOG ${f.telemetry.bog_kg_s ?? 0} kg/s`;
     }
     ctx.fillText(strip, 18, H - 18);
   } else {

@@ -535,6 +535,64 @@ def test_14_site_pack_registry_and_schema():
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
 
 
+def test_15_sabine_pass_lng_site_switch_physics_skids_and_ids():
+    # 1. Verify both sites are registered
+    sites = get_json(f"{BASE}/api/sites")
+    assert sites["count"] >= 2
+    site_ids = {s["site_id"] for s in sites["sites"]}
+    assert {"motiva_port_arthur", "sabine_pass_lng"}.issubset(site_ids)
+
+    # 2. Hot-switch active site to Cheniere Sabine Pass LNG
+    sw = post_json(f"{BASE}/api/sites/select", {"site_id": "sabine_pass_lng"}, timeout=45)
+    assert sw["active_site_id"] == "sabine_pass_lng"
+    prof = sw["profile"]
+    st = sw["state"]
+    assert prof["site_id"] == "sabine_pass_lng"
+    assert len(prof["units"]) == 16
+    assert len(prof["geospatial"]["tanks"]) >= 5
+    assert st["thermo"]["t_sat_c"] < -155.0, f"Expected CoolProp cryogenic LNG temp: {st['thermo']}"
+    assert 390.0 < st["thermo"]["rho_lng_kg_m3"] < 460.0
+    assert st["hydraulics"]["converged"] is True
+    assert st["plume"]["buoyancy_mode"] == "dense_vapor"
+
+    # 3. Verify OpenUSD SimReady export & 3 Tier-2 cryogenic skids (30 DEXPI assets)
+    skids = get_json(f"{BASE}/api/skids")
+    assert skids["count"] == 3
+    assert skids["total_assets"] == 30
+    assert set(skids["order"]) == {"TRAIN-1", "BOG-1", "BERTH-1"}
+    with urllib.request.urlopen(f"{BASE}/api/plant/openusd", timeout=15) as resp:
+        usda = resp.read().decode("utf-8")
+    assert "Cheniere Sabine Pass LNG Terminal" in usda
+    assert 'custom string dexpi:tag = "E-501"' in usda
+    assert 'custom string dexpi:tag = "ESD-701"' in usda
+
+    # 4. Verify LNG media loops served by web-ui
+    feeds = get_json(f"{BASE}/api/sensors/feeds")
+    assert feeds["count"] == 6
+    for f in feeds["feeds"]:
+        if f["kind"].startswith("camera_"):
+            with urllib.request.urlopen(f"{UI}{f['video_url']}", timeout=10) as vr:
+                assert vr.status == 200
+                assert len(vr.read()) > 80_000
+
+    # 5. Verify LNG Cyber Lab Drill: Tank Rollover & BOG Trip -> IDS-LNG-BOG-001 CRITICAL
+    roll = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "lng_tank_rollover_bog", "reset_first": True}, timeout=30)
+    ids = roll["cyber_lab"]["ids"]
+    assert any(a["id"] == "IDS-LNG-BOG-001" and a["severity"] == "CRITICAL" for a in ids["alerts"]), f"Missing IDS-LNG-BOG-001: {ids}"
+
+    # 6. Verify Berth-1 ESD Bypass Attack -> IDS-LNG-ESD-003 CRITICAL
+    esd = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "lng_berth_esd_attack", "reset_first": True}, timeout=30)
+    ids2 = esd["cyber_lab"]["ids"]
+    assert any(a["id"] == "IDS-LNG-ESD-003" and a["severity"] == "CRITICAL" for a in ids2["alerts"]), f"Missing IDS-LNG-ESD-003: {ids2}"
+
+    # 7. Contain & restore Sabine Pass, then cleanly switch back to Motiva Port Arthur
+    clean = post_json(f"{BASE}/api/cyber/contain", {"reset_sim": True}, timeout=30)
+    assert clean["cyber_lab"]["ids"]["alert_count"] == 0
+    back = post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"}, timeout=30)
+    assert back["active_site_id"] == "motiva_port_arthur"
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
+
+
 if __name__ == "__main__":
     tests = [
         test_01_health_and_solvers,
@@ -551,6 +609,7 @@ if __name__ == "__main__":
         test_12_vps5_equipment_skid_cascading_physics_and_attacks,
         test_13_multi_skid_fccu_dcu_hcu_physics_and_ids,
         test_14_site_pack_registry_and_schema,
+        test_15_sabine_pass_lng_site_switch_physics_skids_and_ids,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)

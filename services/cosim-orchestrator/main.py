@@ -35,6 +35,7 @@ from cyber_lab import fetch_ot_ids_and_audit, set_ot_spoof
 from plant_chat import answer_plant_question, get_lmstudio_status
 from sim_clock import SimClock
 from sites.motiva_port_arthur import MotivaPortArthurSite
+from sites.sabine_pass_lng import SabinePassLNGSite
 
 WARP_SPATIAL_URL = os.getenv("WARP_SPATIAL_URL", "http://warp-spatial:8091")
 OT_GATEWAY_URL = os.getenv("OT_GATEWAY_URL", "http://ot-gateway:8095")
@@ -58,6 +59,7 @@ class OrchestratorRuntime:
         self.registry = SiteRegistry(
             sites=[
                 MotivaPortArthurSite(fmu_dir=FMU_DIR),
+                SabinePassLNGSite(),
             ],
             default_site_id="motiva_port_arthur",
         )
