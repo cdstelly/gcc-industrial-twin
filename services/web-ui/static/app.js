@@ -32,6 +32,10 @@ let camAnimFrame = 0;
 let sendChatQuestionGlobal = () => {};
 let fleetPollTimer = null;
 let lastFleetData = null;
+let tourActive = false;
+let tourIndex = 0;
+let tourAutoTimer = null;
+let tourBusy = false;
 
 const fmt = (n) => Number(n ?? 0).toLocaleString("en-US");
 
@@ -1598,6 +1602,28 @@ function wireUI() {
     if (el.style.display === "none") openFleetModal();
     else closeFleetModal();
   });
+  document.getElementById("btn-toggle-tour")?.addEventListener("click", () => {
+    if (tourActive) exitGuidedTour(false);
+    else startGuidedTour(0);
+  });
+  document.getElementById("btn-tour-prev")?.addEventListener("click", () => goTourStep(tourIndex - 1));
+  document.getElementById("btn-tour-next")?.addEventListener("click", () => goTourStep(tourIndex + 1));
+  document.getElementById("btn-tour-auto")?.addEventListener("click", toggleTourAutoPlay);
+  document.getElementById("btn-tour-exit")?.addEventListener("click", () => exitGuidedTour(true));
+  document.getElementById("btn-tour-ai")?.addEventListener("click", () => {
+    const step = TOUR_STEPS[tourIndex];
+    if (!step?.aiPrompt) return;
+    stopTourAutoPlay();
+    closeFleetModal();
+    openChatAndSend(step.aiPrompt);
+  });
+  window.addEventListener("keydown", (ev) => {
+    if (!tourActive) return;
+    if (ev.target && ["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) return;
+    if (ev.key === "ArrowRight") goTourStep(tourIndex + 1);
+    else if (ev.key === "ArrowLeft") goTourStep(tourIndex - 1);
+    else if (ev.key === "Escape") exitGuidedTour(false);
+  });
   document.getElementById("btn-close-fleet")?.addEventListener("click", closeFleetModal);
   document.getElementById("btn-fleet-reset")?.addEventListener("click", resetFleetAll);
   document.getElementById("btn-fleet-briefing")?.addEventListener("click", () => {
@@ -1942,6 +1968,244 @@ async function enterSiteFromFleet(siteId) {
   await switchSite(siteId, true);
 }
 
+/* ==================== 7-CHAPTER GUIDED EXECUTIVE DEMO TOUR ==================== */
+
+function setRightTab(tabName) {
+  const btn = document.querySelector(`#right-tabs button[data-tab="${tabName}"]`);
+  if (btn) btn.click();
+}
+
+const TOUR_STEPS = [
+  {
+    title: "Gulf Coast 5-Facility Digital Twin Corridor",
+    narration:
+      "Built 100% from non-NDA public data (OSM footprints, conformal EPSG:3857 satellite imagery, EIA capacities) + real open-source solvers. All 5 live Gulf Coast assets — Refining, LNG Export, Ethane Cracking, Verbund Chemicals, and Midstream Crude — run simultaneously with 0.0% SI mass closure.",
+    tech: "5 Facilities · 95 Units · 511 OSM Tanks · 16 Skids / 164 DEXPI Assets · 6 MCP Servers",
+    overFleet: true,
+    run: async () => {
+      await postJson("/api/fleet/reset", {}, "tour_reset");
+      await openFleetModal();
+    },
+  },
+  {
+    title: "Motiva Port Arthur — Satellite-Aligned 3D & Tier-2 P&ID",
+    narration:
+      "Every one of Motiva's 182 OSM tanks and 22 EIA-820 units sits dead-center on its real satellite pad. Drilling into the VPS-5 Mega-CDU reveals 14 live DEXPI assets driven by a compiled C FMI 2.0 fired heater FMU, ht heat-exchangers, and ISA-75.01 control valves.",
+    tech: "Motiva Port Arthur (656.4k BPCD) · pandapipes · thermo PRMIX VLE · VPS5HeaterCDU.fmu",
+    overFleet: false,
+    run: async () => {
+      closeFleetModal();
+      const sel = document.getElementById("site-selector");
+      if (sel) sel.value = "motiva_port_arthur";
+      await switchSite("motiva_port_arthur", false);
+      setRightTab("overview");
+      openSkidModal("VPS-5", "H-101");
+    },
+  },
+  {
+    title: "Stuxnet-Style Tank FDI Spoof vs. Physics-Residual IDS",
+    narration:
+      "Now we launch a False-Data Injection attack freezing Modbus HR40009 & OPC-UA tank radar gauges while real crude inventory climbs +5% unobserved. Because our independent Physics-Residual IDS compares OT registers against real pandapipes mass conservation, it catches the lie immediately (MITRE T0856 / IDS-FDI-001).",
+    tech: "Live Modbus :5025 + OPC-UA :4840 Spoof · Physics-Residual IDS · MITRE ATT&CK for ICS",
+    overFleet: false,
+    run: async () => {
+      closeFleetModal();
+      document.getElementById("skid-modal").style.display = "none";
+      if (state.profile?.site_id !== "motiva_port_arthur") {
+        const sel = document.getElementById("site-selector");
+        if (sel) sel.value = "motiva_port_arthur";
+        await switchSite("motiva_port_arthur", false);
+      }
+      setRightTab("cyber");
+      const res = await postJson("/api/cyber/scenario", { scenario_id: "tank_fdi_spoof", reset_first: true }, "tour_fdi");
+      renderTelemetry(res);
+      document.getElementById("camera-modal").style.display = "none";
+      layoutFloatingModals();
+    },
+  },
+  {
+    title: "Sabine Pass LNG — -162°C Cryogenic Rollover & FLIR Cue",
+    narration:
+      "Switching cleanly into Cheniere Sabine Pass LNG (30 MTPA, CoolProp -160°C Methane EOS, 5× 80m full-containment LNG tanks). Triggering a stratified tank rollover + LP BOG compressor trip lifts PSV-601, drives a dense cryogenic CH₄ cloud in NVIDIA Warp 1.20, and auto-cues the live FLIR flare camera.",
+    tech: "Sabine Pass LNG · CoolProp Methane EOS · NVIDIA Warp 1.20 Dense-Vapor · Live FLIR Loop",
+    overFleet: false,
+    run: async () => {
+      closeFleetModal();
+      await postJson("/api/cyber/contain", { reset_sim: true }, "tour_clean").catch(() => {});
+      const sel = document.getElementById("site-selector");
+      if (sel) sel.value = "sabine_pass_lng";
+      await switchSite("sabine_pass_lng", false);
+      setRightTab("cyber");
+      const res = await postJson("/api/cyber/scenario", { scenario_id: "lng_tank_rollover_bog", reset_first: true }, "tour_lng");
+      renderTelemetry(res);
+      openCameraModal("CAM-LNG-FLARE-IR");
+    },
+  },
+  {
+    title: "BASF Geismar Verbund — Toxic Cl₂ / COCl₂ Dense-Gas Plume",
+    narration:
+      "Inside North America's largest BASF Verbund complex (160 real OSM tanks, 21 units, compiled C EOReactorCSTR.fmu). Tripping the PHOSGENE-1 caustic scrubber pump launches a ground-hugging yellow-green toxic Cl₂/COCl₂ plume (ERPG-2: 3 ppm) across River Road while raising CRITICAL IDS alerts.",
+    tech: "BASF Geismar · EOReactorCSTR.fmu · thermo Multi-Species EOS · Warp Cl₂ Dense-Gas (ERPG-2: 3 ppm)",
+    overFleet: false,
+    run: async () => {
+      closeFleetModal();
+      document.getElementById("camera-modal").style.display = "none";
+      await postJson("/api/cyber/contain", { reset_sim: true }, "tour_clean").catch(() => {});
+      const sel = document.getElementById("site-selector");
+      if (sel) sel.value = "basf_geismar";
+      await switchSite("basf_geismar", false);
+      setRightTab("cyber");
+      const res = await postJson("/api/cyber/scenario", { scenario_id: "basf_cl2_scrubber_leak", reset_first: true }, "tour_basf");
+      renderTelemetry(res);
+      document.getElementById("camera-modal").style.display = "none";
+      layoutFloatingModals();
+    },
+  },
+  {
+    title: "Sasol Lake Charles Cracker — Radiant Furnace Creep (FMU)",
+    narration:
+      "Jumping to Westlake's 1.54 Mt/yr Ethane Cracker (38 satellite-pinned cryo spheres & LDPE silos). Starving dilution steam & over-firing COT inside our compiled C EthaneCrackerFurnace.fmu drives radiant alloy tube-metal temperature past 1,075°C — caught instantly by IDS-LC-TMT-001 with furnace FLIR verification.",
+    tech: "Lake Charles Cracker (1.54 Mt/yr) · EthaneCrackerFurnace.fmu · 2,600-bar LDPE · Furnace FLIR",
+    overFleet: false,
+    run: async () => {
+      closeFleetModal();
+      await postJson("/api/cyber/contain", { reset_sim: true }, "tour_clean").catch(() => {});
+      const sel = document.getElementById("site-selector");
+      if (sel) sel.value = "lake_charles_cracker";
+      await switchSite("lake_charles_cracker", false);
+      setRightTab("cyber");
+      const res = await postJson("/api/cyber/scenario", { scenario_id: "lc_furnace_creep_attack", reset_first: true }, "tour_lc");
+      renderTelemetry(res);
+      openCameraModal("CAM-LC-FURN-IR");
+    },
+  },
+  {
+    title: "Coordinated 5-Facility ICS Campaign & Executive AI Triage",
+    narration:
+      "Finale: a synchronized Gulf Coast nation-state OT campaign hits all 5 facilities at once — Motiva VPS-5 surge, Sabine Pass Berth-1 ESD bypass, Lake Charles furnace creep, BASF Cl₂ breach, and St. James LOCAP-48 Joukowsky water-hammer (>76 bar MAOP). Click any pin to jump mid-incident, or run an AI Fleet Briefing!",
+    tech: "5-Site Coordinated ICS Drill · St. James Joukowsky Surge · 16-Tool Agentic Copilot + Fleet MCP",
+    overFleet: true,
+    aiPrompt:
+      "CRITICAL: Coordinated OT cyber campaign just hit all 5 Gulf Coast facilities! Call `compare_sites`, rank all 5 sites by immediate life-safety & physical risk in a concise executive Markdown table, and recommend prioritized SOC containment order.",
+    run: async () => {
+      document.getElementById("camera-modal").style.display = "none";
+      await openFleetModal();
+      await triggerFleetScenario("fleet_coordinated_cyber");
+    },
+  },
+];
+
+function renderTourCard(loading = false) {
+  const card = document.getElementById("tour-card");
+  if (!card) return;
+  const step = TOUR_STEPS[tourIndex];
+  card.style.display = "block";
+  card.classList.toggle("over-fleet", !!step.overFleet);
+  document.getElementById("fleet-modal")?.classList.toggle("tour-open", true);
+  document.getElementById("camera-modal")?.classList.toggle("tour-open", true);
+  document.getElementById("tour-step-badge").textContent = `CHAPTER ${tourIndex + 1} / ${TOUR_STEPS.length}`;
+  document.getElementById("tour-title").textContent = loading ? `${step.title} (Loading…)` : step.title;
+  document.getElementById("tour-narration").textContent = step.narration;
+  document.getElementById("tour-tech-pill").textContent = step.tech;
+
+  const prog = document.getElementById("tour-progress");
+  if (prog) {
+    prog.innerHTML = TOUR_STEPS.map(
+      (s, i) => `<div class="tour-seg${i < tourIndex ? " done" : ""}${i === tourIndex ? " active" : ""}" data-tidx="${i}" title="${i + 1}. ${s.title}"></div>`
+    ).join("");
+    prog.querySelectorAll(".tour-seg").forEach((el) => {
+      el.addEventListener("click", () => goTourStep(Number(el.dataset.tidx)));
+    });
+  }
+
+  const prevBtn = document.getElementById("btn-tour-prev");
+  const nextBtn = document.getElementById("btn-tour-next");
+  const autoBtn = document.getElementById("btn-tour-auto");
+  const aiBtn = document.getElementById("btn-tour-ai");
+  if (prevBtn) prevBtn.disabled = tourIndex === 0 || loading;
+  if (nextBtn) {
+    nextBtn.disabled = loading;
+    nextBtn.textContent = tourIndex === TOUR_STEPS.length - 1 ? "Finish ✓" : "Next ▶";
+  }
+  if (autoBtn) {
+    autoBtn.textContent = tourAutoTimer ? "⏸ Auto" : "▶ Auto";
+    autoBtn.classList.toggle("active", !!tourAutoTimer);
+  }
+  if (aiBtn) aiBtn.style.display = step.aiPrompt ? "inline-block" : "none";
+}
+
+function stopTourAutoPlay() {
+  if (tourAutoTimer) {
+    clearInterval(tourAutoTimer);
+    tourAutoTimer = null;
+  }
+  if (tourActive) renderTourCard(tourBusy);
+}
+
+function toggleTourAutoPlay() {
+  if (tourAutoTimer) {
+    stopTourAutoPlay();
+    return;
+  }
+  tourAutoTimer = setInterval(() => {
+    if (!tourActive || tourBusy) return;
+    if (tourIndex >= TOUR_STEPS.length - 1) {
+      stopTourAutoPlay();
+      return;
+    }
+    goTourStep(tourIndex + 1);
+  }, 11000);
+  renderTourCard(tourBusy);
+}
+
+async function goTourStep(idx) {
+  if (tourBusy) return;
+  if (idx >= TOUR_STEPS.length) {
+    await exitGuidedTour(true);
+    return;
+  }
+  if (idx < 0) return;
+  tourIndex = idx;
+  tourBusy = true;
+  renderTourCard(true);
+  try {
+    await TOUR_STEPS[tourIndex].run();
+  } catch (err) {
+    console.error("Tour chapter error:", err);
+  } finally {
+    tourBusy = false;
+    if (tourActive) renderTourCard(false);
+  }
+}
+
+async function startGuidedTour(startIdx = 0) {
+  tourActive = true;
+  document.getElementById("btn-toggle-tour")?.classList.add("active");
+  await goTourStep(startIdx);
+}
+
+async function exitGuidedTour(restoreNominal = false) {
+  stopTourAutoPlay();
+  tourActive = false;
+  document.getElementById("btn-toggle-tour")?.classList.remove("active");
+  const card = document.getElementById("tour-card");
+  if (card) card.style.display = "none";
+  document.getElementById("fleet-modal")?.classList.remove("tour-open");
+  document.getElementById("camera-modal")?.classList.remove("tour-open");
+  if (restoreNominal) {
+    closeFleetModal();
+    document.getElementById("skid-modal").style.display = "none";
+    document.getElementById("camera-modal").style.display = "none";
+    try {
+      await postJson("/api/fleet/reset", {}, "tour_exit_reset");
+      const sel = document.getElementById("site-selector");
+      if (sel) sel.value = "motiva_port_arthur";
+      await switchSite("motiva_port_arthur", false);
+      setRightTab("overview");
+    } catch {}
+  }
+}
+
 async function switchSite(siteId, preserveState = false) {
   try {
     // Close open site-specific modals before swapping
@@ -1990,6 +2254,10 @@ async function boot() {
   const sb = document.getElementById("solver-badges");
   sb.textContent = `5 Solvers · Warp ${wVer} (${wDev})`;
   sb.title = `pandapipes · thermo PRMIX · CoolProp IAPWS-95 · FMPy Native FMU · NVIDIA Warp ${wVer} (${wDev}) · OPC-UA/Modbus`;
+
+  if (new URLSearchParams(location.search).get("tour") === "1") {
+    setTimeout(() => startGuidedTour(0), 600);
+  }
 
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);

@@ -47,7 +47,7 @@ Runs **100% locally on Apple Silicon MacBook** (Docker `arm64`, Warp CPU) and de
 docker compose up -d --build
 ```
 
-Open **http://127.0.0.1:3090** in your browser and switch facilities from the topbar dropdown.
+Open **http://127.0.0.1:3090** in your browser (or **http://127.0.0.1:3090/?tour=1** to auto-launch the **7-Chapter Guided Executive Demo Tour** across all 5 facilities).
 
 ### Connect MCP Clients (Per-Site Isolation + Cross-Site Fleet Comparison)
 ```json

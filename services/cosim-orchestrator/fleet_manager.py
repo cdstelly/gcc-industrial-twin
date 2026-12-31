@@ -71,13 +71,12 @@ FLEET_SCENARIOS: List[Dict[str, Any]] = [
         "category": "Weather / Marine",
         "severity": "CRITICAL",
         "summary": (
-            "Sustained 115 mph ESE coastal winds hit Port Arthur & Sabine Pass (95 mph inland at Geismar). "
-            "All marine berths & river barge docks shut in while inland process units run down, compressing tank ullage horizons across all 3 facilities."
+            "Sustained 115–118 mph ESE coastal winds hit Port Arthur & Sabine Pass (95–108 mph inland at Lake Charles, Geismar & St. James). "
+            "All marine berths, tanker docks & river barge docks shut in while inland process units run down, compressing tank ullage across all 5 facilities."
         ),
         "briefing_prompt": (
-            "A Category 3 Gulf Hurricane just hit Texas & Louisiana! Call `list_and_compare_sites` to inspect all 3 facilities "
-            "(Motiva Port Arthur, Sabine Pass LNG, BASF Geismar) and produce an executive Markdown Fleet Risk & Ullage Briefing "
-            "highlighting which site hits High-High tank ullage first and recommended storm-rideout actions."
+            "A Category 3 Gulf Hurricane just hit Texas & Louisiana! Call `compare_sites` to inspect all 5 Gulf Coast facilities "
+            "and produce an executive Markdown Fleet Risk & Ullage Briefing highlighting which site hits High-High tank ullage first."
         ),
     },
     {
@@ -87,12 +86,12 @@ FLEET_SCENARIOS: List[Dict[str, Any]] = [
         "category": "Supply Chain",
         "severity": "HIGH",
         "summary": (
-            "Simultaneous Gulf Coast interstate gas & olefin corridor rupture curtails Sabine Pass feed gas to 1,800 MMscfd (TRAIN-5 offline), "
-            "cuts BASF Geismar ethylene feed to 16 t/h + Air Liquide syngas offline, and reduces Motiva crude charge to 420k BPCD."
+            "Simultaneous Gulf Coast interstate gas, ethane & Bayou Bridge crude pipeline rupture curtails Sabine Pass to 1,800 MMscfd, "
+            "Lake Charles Cracker to 115 t/h, BASF Geismar to 16 t/h + Syngas offline, St. James Bayou Bridge offline, and Motiva to 420k BPCD."
         ),
         "briefing_prompt": (
-            "An interstate Gulf Coast gas & ethylene pipeline cut just hit our 3 facilities! Call `list_and_compare_sites` "
-            "and deliver a concise Markdown Supply-Chain Impact Table across Motiva, Sabine Pass LNG, and BASF Geismar."
+            "An interstate Gulf Coast gas, ethane & crude pipeline cut just hit our 5 facilities! Call `compare_sites` "
+            "and deliver a concise Markdown Supply-Chain Impact Table across all 5 sites."
         ),
     },
     {
@@ -102,12 +101,12 @@ FLEET_SCENARIOS: List[Dict[str, Any]] = [
         "category": "Cyber-Physical",
         "severity": "CRITICAL",
         "summary": (
-            "Synchronized nation-state OT campaign across all 3 facilities: Motiva VPS-5 K-101 surge & heater overload, "
-            "Sabine Pass BERTH-1 SIL-3 ESD bypass & arm surge, and BASF Geismar PHOSGENE-1 caustic scrubber breach with toxic Cl₂/COCl₂ dense-gas plume."
+            "Synchronized nation-state OT campaign across all 5 facilities: Motiva VPS-5 K-101 surge, Sabine Pass BERTH-1 SIL-3 ESD bypass, "
+            "Lake Charles Cracker FMU tube creep (>1,075°C), BASF PHOSGENE-1 toxic Cl₂ scrubber breach, and St. James LOCAP-48 water-hammer (>76 bar MAOP)."
         ),
         "briefing_prompt": (
-            "CRITICAL: Coordinated OT cyber campaign across all 3 Gulf Coast facilities! Call `list_and_compare_sites`, "
-            "rank the 3 sites by immediate life-safety & physical risk in a Markdown table, and recommend prioritized SOC containment order."
+            "CRITICAL: Coordinated OT cyber campaign across all 5 Gulf Coast facilities! Call `compare_sites`, "
+            "rank all 5 sites by immediate life-safety & physical risk in a Markdown table, and recommend prioritized SOC containment order."
         ),
     },
     {
@@ -117,12 +116,12 @@ FLEET_SCENARIOS: List[Dict[str, Any]] = [
         "category": "Utilities / Grid",
         "severity": "CRITICAL",
         "summary": (
-            "41 °C (106 °F) regional heat dome trips BASF Geismar 84 MW cogen & degrades CW-CHEM-1 cooling water (driving compiled EO_Reactor.fmu toward thermal runaway), "
-            "spikes Sabine Pass cryogenic BOG boil-off with K-601A tripped, and elevates Motiva overhead condenser heat load."
+            "41 °C (106 °F) regional heat dome strains all 5 facilities: BASF cogen trip & EO_Reactor.fmu heat-up, Sabine Pass BOG rollover, "
+            "Lake Charles C2-Splitter refrig trip, St. James marine VRU trip, and elevated Motiva exchanger fouling."
         ),
         "briefing_prompt": (
-            "A 106°F Gulf Coast Heat Dome & utility trip is straining all 3 facilities! Call `list_and_compare_sites` "
-            "and give a concise Markdown thermal/utility triage comparing BASF EO reactor temp, Sabine Pass tank pressure, and Motiva heater skin."
+            "A 106°F Gulf Coast Heat Dome & utility trip is straining all 5 facilities! Call `compare_sites` "
+            "and give a concise Markdown thermal/utility triage across the corridor."
         ),
     },
 ]

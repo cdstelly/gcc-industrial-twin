@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Gulf Coast Cyber — Industrial Co-Sim Digital Twin</title>
-  <link rel="stylesheet" href="/styles.css?v=0.8" />
+  <link rel="stylesheet" href="/styles.css?v=0.9" />
 </head>
 <body>
   <div id="canvas-3d"></div>
@@ -35,7 +35,8 @@
     </div>
 
     <div class="top-actions">
-      <button id="btn-toggle-skid" class="btn-accent nowrap" title="Open Tier-2 Unit Equipment Skids (4 Skids · 44 Assets)">⚙ Skids</button>
+      <button id="btn-toggle-tour" class="btn-tour nowrap" title="Launch 7-Chapter Guided Executive Demo Tour across all 5 Gulf Coast facilities">🎬 Tour</button>
+      <button id="btn-toggle-skid" class="btn-accent nowrap" title="Open Tier-2 Unit Equipment Skids">⚙ Skids</button>
       <button id="btn-toggle-cams" class="btn-accent active nowrap" title="Toggle 3D camera & sensor beacons">📷</button>
       <button id="btn-alarm-cue" class="btn-subtle nowrap" title="Jump to highest-priority alarm camera">🚨</button>
       <button id="btn-toggle-chat" class="btn-accent nowrap" title="Open Agentic Plant Operations Copilot Chat">💬 Chat</button>
@@ -177,6 +178,28 @@
     </section>
   </aside>
 
+  <!-- 7-Chapter Guided Executive Demo Tour Controller -->
+  <div id="tour-card" class="tour-card" style="display:none;">
+    <div class="tour-top">
+      <div class="tour-meta">
+        <span id="tour-step-badge" class="badge-tour nowrap">CHAPTER 1 / 7</span>
+        <strong id="tour-title" class="ellipsis">Gulf Coast Executive Demo Tour</strong>
+      </div>
+      <div class="tour-controls">
+        <button id="btn-tour-prev" class="btn-subtle btn-xs nowrap">◀ Prev</button>
+        <button id="btn-tour-auto" class="btn-subtle btn-xs nowrap" title="Toggle timed auto-advance">▶ Auto</button>
+        <button id="btn-tour-next" class="btn-accent btn-xs nowrap">Next ▶</button>
+        <button id="btn-tour-exit" class="btn-subtle btn-xs nowrap" title="Exit tour and restore nominal fleet">✕ Exit</button>
+      </div>
+    </div>
+    <div id="tour-progress" class="tour-progress"></div>
+    <p id="tour-narration" class="tour-narration"></p>
+    <div class="tour-foot">
+      <span id="tour-tech-pill" class="tour-tech ellipsis"></span>
+      <button id="btn-tour-ai" class="btn-accent btn-xs nowrap" style="display:none;">🤖 Run Executive AI Briefing</button>
+    </div>
+  </div>
+
   <!-- Gulf Coast Multi-Site Fleet Command Overlay -->
   <div id="fleet-modal" class="fleet-modal" style="display:none;">
     <div class="fleet-head">
@@ -281,6 +304,6 @@
     </form>
   </div>
 
-  <script type="module" src="/app.js?v=0.8"></script>
+  <script type="module" src="/app.js?v=0.9"></script>
 </body>
 </html>
