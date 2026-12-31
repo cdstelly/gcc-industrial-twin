@@ -30,6 +30,8 @@ let skidHalos = {};
 let clickableUnits = [];
 let camAnimFrame = 0;
 let sendChatQuestionGlobal = () => {};
+let fleetPollTimer = null;
+let lastFleetData = null;
 
 const fmt = (n) => Number(n ?? 0).toLocaleString("en-US");
 
@@ -1590,6 +1592,21 @@ function wireUI() {
     if (el.style.display === "none") openSkidModal();
     else { el.style.display = "none"; layoutFloatingModals(); }
   });
+  document.getElementById("btn-toggle-fleet")?.addEventListener("click", () => {
+    const el = document.getElementById("fleet-modal");
+    if (!el) return;
+    if (el.style.display === "none") openFleetModal();
+    else closeFleetModal();
+  });
+  document.getElementById("btn-close-fleet")?.addEventListener("click", closeFleetModal);
+  document.getElementById("btn-fleet-reset")?.addEventListener("click", resetFleetAll);
+  document.getElementById("btn-fleet-briefing")?.addEventListener("click", () => {
+    const ev = lastFleetData?.active_event;
+    const prompt = ev?.briefing_prompt ||
+      "Call `compare_sites` to inspect all 3 Gulf Coast facilities (Motiva Port Arthur, Sabine Pass LNG, BASF Geismar) and produce a concise executive Markdown Fleet Risk, Throughput & Tank Ullage Comparison Table.";
+    closeFleetModal();
+    openChatAndSend(prompt);
+  });
   document.getElementById("btn-close-skid")?.addEventListener("click", () => {
     document.getElementById("skid-modal").style.display = "none";
     layoutFloatingModals();
@@ -1637,13 +1654,299 @@ function wireUI() {
   });
 }
 
-async function switchSite(siteId) {
+function openChatAndSend(prompt) {
+  const drawer = document.getElementById("chat-drawer");
+  if (drawer) drawer.style.display = "flex";
+  document.getElementById("btn-toggle-chat")?.classList.add("active");
+  layoutFloatingModals();
+  sendChatQuestionGlobal(prompt);
+}
+
+async function openFleetModal() {
+  const modal = document.getElementById("fleet-modal");
+  if (!modal) return;
+  document.getElementById("skid-modal").style.display = "none";
+  document.getElementById("camera-modal").style.display = "none";
+  modal.style.display = "flex";
+  document.getElementById("btn-toggle-fleet")?.classList.add("active");
+  await refreshFleetOverview();
+  if (fleetPollTimer) clearInterval(fleetPollTimer);
+  fleetPollTimer = setInterval(refreshFleetOverview, 3000);
+}
+
+function closeFleetModal() {
+  const modal = document.getElementById("fleet-modal");
+  if (modal) modal.style.display = "none";
+  document.getElementById("btn-toggle-fleet")?.classList.remove("active");
+  if (fleetPollTimer) {
+    clearInterval(fleetPollTimer);
+    fleetPollTimer = null;
+  }
+}
+
+async function refreshFleetOverview() {
+  try {
+    const data = await fetch("/api/fleet/overview").then((r) => r.json());
+    lastFleetData = data;
+    renderFleetModal(data);
+    updateFleetTopbarBadge(data);
+  } catch (err) {
+    console.error("Fleet overview error:", err);
+  }
+}
+
+function updateFleetTopbarBadge(data) {
+  const btn = document.getElementById("btn-toggle-fleet");
+  if (!btn || !data) return;
+  const alerts = data.totals?.ids_alerts || 0;
+  const n = data.site_count || 3;
+  btn.textContent = alerts > 0 ? `🌐 Fleet (${alerts}!)` : `🌐 Fleet (${n})`;
+  btn.classList.toggle("has-alarm", alerts > 0 || !!data.active_event);
+}
+
+async function triggerFleetScenario(scenarioId) {
+  const banner = document.getElementById("fleet-event-banner");
+  if (banner) {
+    banner.style.display = "block";
+    banner.innerHTML = `<strong>Executing regional disruption across all 3 Gulf Coast facilities…</strong> Stepping pandapipes, thermo/CoolProp, and compiled C FMUs…`;
+  }
+  try {
+    const data = await postJson("/api/fleet/scenario", { scenario_id: scenarioId }, "fleet_scenario");
+    lastFleetData = data;
+    renderFleetModal(data);
+    updateFleetTopbarBadge(data);
+  } catch (err) {
+    console.error("Fleet scenario failed:", err);
+  }
+}
+
+async function resetFleetAll() {
+  try {
+    const data = await postJson("/api/fleet/reset", {}, "fleet_reset");
+    lastFleetData = data;
+    renderFleetModal(data);
+    updateFleetTopbarBadge(data);
+  } catch (err) {
+    console.error("Fleet reset failed:", err);
+  }
+}
+
+function renderGulfCoastMap(data) {
+  const wrap = document.getElementById("fleet-map-wrap");
+  if (!wrap) return;
+  const sites = data.sites || [];
+  const byId = Object.fromEntries(sites.map((s) => [s.site_id, s]));
+
+  // Geographic projection: TX-LA Gulf Coast (lon -94.60..-90.20, lat 29.20..30.55)
+  const px = (lon) => (((lon + 94.60) / 4.40) * 800 + 30).toFixed(1);
+  const py = (lat) => (((30.55 - lat) / 1.35) * 196 + 18).toFixed(1);
+
+  const labelOffsets = {
+    motiva_port_arthur: { dx: 16, dy: -26, anchor: "start" },
+    sabine_pass_lng: { dx: 18, dy: 24, anchor: "start" },
+    basf_geismar: { dx: -18, dy: -16, anchor: "end" },
+  };
+
+  const corridorSvg = (data.corridors || []).map((c) => {
+    const a = byId[c.from_site];
+    const b = byId[c.to_site];
+    if (!a || !b) return "";
+    const x1 = Number(px(a.lon)), y1 = Number(py(a.lat));
+    const x2 = Number(px(b.lon)), y2 = Number(py(b.lat));
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2 + (c.id === "corridor_giww_barge" ? 56 : (c.id === "corridor_tx_la_gas" ? -56 : 0));
+    const d = `M ${x1} ${y1} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${x2} ${y2}`;
+    const lx = (0.25 * x1 + 0.5 * mx + 0.25 * x2).toFixed(1);
+    const ly = (0.25 * y1 + 0.5 * my + 0.25 * y2 + (c.id === "corridor_giww_barge" ? 13 : -7)).toFixed(1);
+    const isCut = data.active_event?.id === "fleet_pipeline_cut" && c.id === "corridor_tx_la_gas";
+    const col = isCut ? "#ef4444" : c.color;
+    return `
+      <path d="${d}" fill="none" stroke="${col}" stroke-width="${isCut ? 2.6 : 1.9}" stroke-opacity="0.72" class="fleet-corridor-line" />
+      ${c.distance_km > 50 ? `<text x="${lx}" y="${ly}" fill="${col}" font-size="9.5" font-family="ui-monospace,Menlo,monospace" text-anchor="middle" opacity="0.92">${c.label} (${c.distance_km} km)${isCut ? " ⚠ CUT" : ""}</text>` : ""}
+    `;
+  }).join("");
+
+  const pinsSvg = sites.map((s) => {
+    const x = Number(px(s.lon)), y = Number(py(s.lat));
+    const sevCol = s.status === "CRITICAL" ? "#ef4444" : (s.status === "HIGH" || s.status === "ELEVATED" ? "#f59e0b" : "#10b981");
+    const off = labelOffsets[s.site_id] || { dx: 16, dy: -12, anchor: "start" };
+    // Wind vector arrow (blowing downwind: dir + 180 deg)
+    const rad = ((s.wind_dir_deg + 180) * Math.PI) / 180;
+    const wLen = Math.min(34, 12 + s.wind_mph * 0.22);
+    const wx = (x + Math.sin(rad) * wLen).toFixed(1);
+    const wy = (y - Math.cos(rad) * wLen).toFixed(1);
+    return `
+      <g class="fleet-pin" data-site="${s.site_id}">
+        <line x1="${x}" y1="${y}" x2="${wx}" y2="${wy}" stroke="#38bdf8" stroke-width="1.6" stroke-opacity="0.75" />
+        <circle cx="${wx}" cy="${wy}" r="2.2" fill="#38bdf8" />
+        <circle cx="${x}" cy="${y}" r="${s.status === "CRITICAL" ? 18 : 13}" fill="${sevCol}" fill-opacity="0.18" stroke="${sevCol}" stroke-width="1.4" stroke-opacity="0.85" />
+        <circle cx="${x}" cy="${y}" r="6.5" class="pin-core" fill="${sevCol}" stroke="#f8fafc" stroke-width="1.8" />
+        <text x="${x + off.dx}" y="${y + off.dy}" fill="#f8fafc" font-size="11.5" font-weight="800" text-anchor="${off.anchor}">${s.short_name}</text>
+        <text x="${x + off.dx}" y="${y + off.dy + 13}" fill="#94a3b8" font-size="9.5" font-family="ui-monospace,Menlo,monospace" text-anchor="${off.anchor}">${s.primary_kpi_value} · ${s.wind_mph} mph${s.ids_alert_count ? ` · ${s.ids_alert_count} ALERT` : ""}</text>
+      </g>
+    `;
+  }).join("");
+
+  wrap.innerHTML = `
+    <svg viewBox="0 0 860 232" role="img" aria-label="Gulf Coast Regional Facility Corridor Map">
+      <defs>
+        <linearGradient id="landGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#132238" />
+          <stop offset="100%" stop-color="#0b1729" />
+        </linearGradient>
+      </defs>
+      <!-- Subtle Lat/Lon Grid -->
+      <g stroke="rgba(56,189,248,0.09)" stroke-width="1">
+        <line x1="30" y1="60" x2="830" y2="60" />
+        <line x1="30" y1="120" x2="830" y2="120" />
+        <line x1="30" y1="180" x2="830" y2="180" />
+        <line x1="160" y1="12" x2="160" y2="220" />
+        <line x1="430" y1="12" x2="430" y2="220" />
+        <line x1="700" y1="12" x2="700" y2="220" />
+      </g>
+      <!-- Simplified TX-LA Gulf Coastline Silhouette -->
+      <path d="M 10 10 L 850 10 L 850 128 L 795 142 L 760 172 L 732 152 L 690 165 L 610 178 L 535 162 L 450 175 L 365 154 L 265 146 L 178 148 L 154 143 L 138 148 L 88 164 L 10 184 Z"
+            fill="url(#landGrad)" stroke="rgba(56,189,248,0.28)" stroke-width="1.4" />
+      <!-- Sabine River / TX-LA Border & Mississippi River Industrial Corridor -->
+      <path d="M 152 10 L 146 82 L 152 128 L 156 144" fill="none" stroke="rgba(56,189,248,0.32)" stroke-width="1.6" stroke-dasharray="3 3" />
+      <path d="M 656 10 Q 674 42 692 70 Q 726 98 764 114 Q 802 142 824 190" fill="none" stroke="rgba(34,211,238,0.45)" stroke-width="2.6" />
+      <!-- Geographic Context Labels -->
+      <text x="64" y="34" fill="#64748b" font-size="10" font-weight="700" letter-spacing="0.14em">TEXAS</text>
+      <text x="380" y="34" fill="#64748b" font-size="10" font-weight="700" letter-spacing="0.14em">LOUISIANA</text>
+      <text x="722" y="42" fill="#38bdf8" font-size="9" opacity="0.65" font-family="ui-monospace,Menlo,monospace">Mississippi River Corridor</text>
+      <text x="410" y="212" fill="#38bdf8" font-size="11" font-weight="700" opacity="0.45" letter-spacing="0.22em" text-anchor="middle">GULF OF MEXICO</text>
+      <text x="36" y="220" fill="#475569" font-size="9" font-family="ui-monospace,Menlo,monospace">29.2°N – 30.6°N · 94.6°W – 90.2°W · Click any facility pin to enter live 3D Digital Twin</text>
+      ${corridorSvg}
+      ${pinsSvg}
+    </svg>
+  `;
+
+  wrap.querySelectorAll(".fleet-pin").forEach((pin) => {
+    pin.addEventListener("click", () => {
+      const sid = pin.dataset.site;
+      if (sid) enterSiteFromFleet(sid);
+    });
+  });
+}
+
+function renderFleetModal(data) {
+  const pillsEl = document.getElementById("fleet-totals-pills");
+  const t = data.totals || {};
+  if (pillsEl) {
+    pillsEl.innerHTML = `
+      <span class="fleet-pill">${t.facilities || 3} Facilities</span>
+      <span class="fleet-pill">${t.units || 59} Units (${t.offline_units || 0} Offline)</span>
+      <span class="fleet-pill">${t.tanks || 353} OSM Tanks</span>
+      <span class="fleet-pill">${t.skids || 10} Skids · ${t.skid_assets || 104} Assets</span>
+      <span class="fleet-pill">${t.cogen_mw || 0} MW Power</span>
+      <span class="sev-pill ${t.highest_severity === "CRITICAL" ? "sev-critical" : (t.highest_severity === "HIGH" || t.highest_severity === "ELEVATED" ? "sev-high" : "sev-ok")}">${t.ids_alerts || 0} IDS ALERTS</span>
+    `;
+  }
+
+  const scenEl = document.getElementById("fleet-scenario-buttons");
+  if (scenEl) {
+    scenEl.innerHTML = (data.scenarios || []).map((sc) => {
+      const active = data.active_event?.id === sc.id ? " active" : "";
+      return `<button class="fleet-scen-btn${active}" data-fscen="${sc.id}" title="${sc.summary}">${sc.short_label}</button>`;
+    }).join("");
+    scenEl.querySelectorAll("button").forEach((b) => {
+      b.addEventListener("click", () => triggerFleetScenario(b.dataset.fscen));
+    });
+  }
+
+  const banner = document.getElementById("fleet-event-banner");
+  if (banner) {
+    if (data.active_event) {
+      banner.style.display = "block";
+      banner.innerHTML = `<strong>ACTIVE REGIONAL EVENT · ${data.active_event.name} (${data.active_event.category}):</strong> ${data.active_event.summary}`;
+    } else {
+      banner.style.display = "none";
+    }
+  }
+
+  renderGulfCoastMap(data);
+
+  const grid = document.getElementById("fleet-cards-grid");
+  if (!grid) return;
+  grid.innerHTML = (data.sites || []).map((s) => {
+    const sevCls = s.status === "CRITICAL" ? "sev-critical" : (s.status === "HIGH" || s.status === "ELEVATED" ? "sev-high" : "sev-ok");
+    const cardCls = `fleet-card${s.active_in_hud ? " is-active" : ""}${s.status === "CRITICAL" ? " is-critical" : ""}`;
+    const zLabels = s.zone_labels || {};
+    const zonesHtml = Object.entries(s.zone_balances || {}).slice(0, 4).map(([zk, z]) => {
+      const pct = Number(z.fill_pct || 0);
+      const warn = pct >= 85 || pct <= 18;
+      const lbl = zLabels[zk] || z.label || zk;
+      return `
+        <div class="fc-zrow">
+          <span class="ellipsis" title="${z.label || lbl}">${lbl}</span>
+          <div class="fc-zbar"><div class="fc-zbar-fill${warn ? " warn" : ""}" style="width:${Math.min(100, Math.max(2, pct))}%"></div></div>
+          <span style="text-align:right">${pct.toFixed(0)}%</span>
+        </div>
+      `;
+    }).join("");
+
+    const hor = s.min_horizon || {};
+    const horTxt = hor.hours != null ? `${hor.hours}h → ${hor.bound}` : "Steady";
+    const alertHtml = s.top_alert
+      ? `<div class="fc-alert-box"><strong>${s.top_alert.id || s.top_alert.mitre_ics}:</strong> ${s.top_alert.title}</div>`
+      : `<div class="fc-ok-box">NOMINAL · 0 IDS alerts · Mass closure ${s.mass_closure_err_pct}%</div>`;
+
+    return `
+      <div class="${cardCls}">
+        <div class="fc-head">
+          <div style="min-width:0">
+            <div class="fc-title ellipsis">${s.short_name}</div>
+            <div class="fc-sub ellipsis">${s.facility_type} · ${s.location}${s.active_in_hud ? " · <strong>ACTIVE</strong>" : ""}</div>
+          </div>
+          <span class="sev-pill ${sevCls}">${s.status}</span>
+        </div>
+        <div class="fc-kpis">
+          <div class="fc-kpi"><div class="k">${s.primary_kpi_label}</div><div class="v ellipsis">${s.primary_kpi_value}</div></div>
+          <div class="fc-kpi"><div class="k">${s.secondary_kpi_label}</div><div class="v ellipsis">${s.secondary_kpi_value}</div></div>
+          <div class="fc-kpi"><div class="k">Min Tank Horizon</div><div class="v">${horTxt}</div></div>
+          <div class="fc-kpi"><div class="k">Wind / Ambient</div><div class="v">${s.wind_mph} mph · ${s.ambient_temp_c}°C</div></div>
+        </div>
+        <div class="fc-zones">${zonesHtml}</div>
+        ${alertHtml}
+        <div class="fc-meta-row">
+          <span>${s.unit_count} units (${s.offline_units.length} off) · ${s.tank_count} tanks</span>
+          <span>${s.skid_count} skids / ${s.skid_total_assets} assets</span>
+        </div>
+        <div class="fc-actions">
+          <button class="btn-accent btn-xs" data-enter-site="${s.site_id}">Enter 3D Twin →</button>
+          <button class="btn-subtle btn-xs" data-ask-site="${s.site_id}">💬 Ask AI</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  grid.querySelectorAll("[data-enter-site]").forEach((btn) => {
+    btn.addEventListener("click", () => enterSiteFromFleet(btn.dataset.enterSite));
+  });
+  grid.querySelectorAll("[data-ask-site]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sid = btn.dataset.askSite;
+      const sObj = (data.sites || []).find((x) => x.site_id === sid);
+      closeFleetModal();
+      openChatAndSend(`Give me a concise status & risk assessment for ${sObj?.short_name || sid} (site_id='${sid}') using live tools, formatted in Markdown.`);
+    });
+  });
+}
+
+async function enterSiteFromFleet(siteId) {
+  closeFleetModal();
+  const siteSel = document.getElementById("site-selector");
+  if (siteSel) siteSel.value = siteId;
+  await switchSite(siteId, true);
+}
+
+async function switchSite(siteId, preserveState = false) {
   try {
     // Close open site-specific modals before swapping
     document.getElementById("skid-modal").style.display = "none";
     document.getElementById("camera-modal").style.display = "none";
     state.activeFeedId = null;
-    const res = await postJson("/api/sites/select", { site_id: siteId }, "site_switch");
+    const res = await postJson("/api/sites/select", { site_id: siteId, preserve_state: !!preserveState }, "site_switch");
     state.profile = res.profile;
     applySiteUISchema(res.profile);
     buildSceneFromProfile(res.profile);
@@ -1670,7 +1973,9 @@ async function boot() {
     siteSel.innerHTML = sitesInfo.sites
       .map((s) => `<option value="${s.site_id}"${s.active ? " selected" : ""}>${s.short_name}</option>`)
       .join("");
-    siteSel.addEventListener("change", () => switchSite(siteSel.value));
+    siteSel.addEventListener("change", () => switchSite(siteSel.value, false));
+    const fb = document.getElementById("btn-toggle-fleet");
+    if (fb) fb.textContent = `🌐 Fleet (${sitesInfo.sites.length})`;
   }
 
   state.profile = profile;

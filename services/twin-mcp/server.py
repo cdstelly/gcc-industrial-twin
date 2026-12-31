@@ -333,8 +333,9 @@ fleet_mcp = FastMCP(
     "gcc-industrial-twin",
     instructions=(
         "Fleet & Cross-Site Industrial Digital Twin MCP Server covering ALL registered Gulf Coast Cyber "
-        "facilities (`motiva_port_arthur` Refinery and `sabine_pass_lng` LNG Terminal). "
+        "facilities (`motiva_port_arthur` Refinery, `sabine_pass_lng` LNG Terminal, `basf_geismar` Verbund Complex). "
         "Use `list_and_compare_sites` for side-by-side cross-facility comparisons without disturbing the live HUD, "
+        "use `run_fleet_scenario` to run or reset Gulf Coast regional multi-site disruptions, "
         "pass `site_id` to inspect a specific site directly, or call `switch_active_site` to switch the live 3D HUD & OT gateway."
     ),
 )
@@ -343,15 +344,49 @@ _register_core_tools(fleet_mcp, pinned_site_id=None, default_skid_fallback="VPS-
 
 @fleet_mcp.tool()
 async def list_and_compare_sites() -> str:
-    """List all registered industrial facilities and return side-by-side KPIs, tank ullage, Tier-2 skids, and active IDS alarms for cross-site comparison."""
-    comp = await _get(f"{COSIM_URL}/api/sites/compare")
+    """List all registered industrial facilities and return Gulf Coast Fleet Command KPIs, ullage horizons, Tier-2 skids, corridors, and active IDS alarms."""
+    comp = await _get(f"{COSIM_URL}/api/fleet/overview")
     return json.dumps(comp, indent=2)
 
 
 @fleet_mcp.tool()
-async def switch_active_site(site_id: str) -> str:
-    """Switch the active facility rendered in the 3D HUD & bound to OPC-UA/Modbus ('motiva_port_arthur' or 'sabine_pass_lng')."""
-    res = await _post(f"{COSIM_URL}/api/sites/select", {"site_id": site_id.strip()})
+async def run_fleet_scenario(action: str = "overview", scenario_id: str = "") -> str:
+    """Run or reset a regional Gulf Coast multi-site disruption scenario across all 3 facilities.
+    action: 'overview' (read fleet status), 'run' (requires scenario_id: 'fleet_cat3_hurricane', 'fleet_pipeline_cut', 'fleet_coordinated_cyber', 'fleet_heat_dome'), or 'reset' (restore all 3 sites).
+    """
+    act = (action or "overview").strip().lower()
+    if act == "reset":
+        res = await _post(f"{COSIM_URL}/api/fleet/reset", {})
+        return json.dumps({"action": "reset", "totals": res.get("totals"), "active_event": res.get("active_event")}, indent=2)
+    if act == "run" and scenario_id.strip():
+        res = await _post(f"{COSIM_URL}/api/fleet/scenario", {"scenario_id": scenario_id.strip()})
+        return json.dumps(
+            {
+                "action": "run",
+                "active_event": res.get("active_event"),
+                "totals": res.get("totals"),
+                "sites": [
+                    {
+                        "site_id": s["site_id"],
+                        "status": s["status"],
+                        "ids_alert_count": s["ids_alert_count"],
+                        "primary_kpi_value": s["primary_kpi_value"],
+                        "secondary_kpi_value": s["secondary_kpi_value"],
+                        "min_horizon": s["min_horizon"],
+                    }
+                    for s in res.get("sites", [])
+                ],
+            },
+            indent=2,
+        )
+    res = await _get(f"{COSIM_URL}/api/fleet/overview")
+    return json.dumps(res, indent=2)
+
+
+@fleet_mcp.tool()
+async def switch_active_site(site_id: str, preserve_state: bool = False) -> str:
+    """Switch the active facility rendered in the 3D HUD & bound to OPC-UA/Modbus ('motiva_port_arthur', 'sabine_pass_lng', or 'basf_geismar')."""
+    res = await _post(f"{COSIM_URL}/api/sites/select", {"site_id": site_id.strip(), "preserve_state": bool(preserve_state)})
     return json.dumps(
         {
             "active_site_id": res.get("active_site_id"),

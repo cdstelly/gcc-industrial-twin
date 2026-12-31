@@ -32,6 +32,7 @@ from pydantic import BaseModel, ConfigDict
 from core.site_base import SitePack
 from core.site_registry import SiteRegistry
 from cyber_lab import fetch_ot_ids_and_audit, set_ot_spoof
+from fleet_manager import build_fleet_overview, execute_fleet_scenario, reset_fleet
 from plant_chat import answer_plant_question, get_lmstudio_status
 from sim_clock import SimClock
 from sites.basf_geismar import BASFGeismarSite
@@ -74,6 +75,8 @@ class OrchestratorRuntime:
         self.last_request_ts: float = time.time()
         self.history: Deque[Dict[str, float]] = deque(maxlen=120)
         self.active_cyber_drill: Optional[Dict[str, Any]] = None
+        self.active_fleet_event: Optional[Dict[str, Any]] = None
+        self.site_overrides: Dict[str, Dict[str, Any]] = {}
         self.last_cyber_ids: Dict[str, Any] = {
             "ids": {
                 "status": "NOMINAL",
@@ -164,18 +167,19 @@ class OrchestratorRuntime:
             raise KeyError(f"Unknown site_id '{sid}'")
         async with self.lock:
             site = await self.registry.ensure_initialized(sid, CACHE_DIR)
+            ov = self.site_overrides.get(sid) or {}
             if not site.list_skids().get("skids"):
-                site.step(1.0, 1, 0.0, None, None, None)
+                site.step(1.0, 1, 0.0, ov.get("wind_mph"), ov.get("wind_dir_deg"), ov.get("flare_mscfh"))
             snap = site.build_state_payload(
                 clock_dict={"sim_time_s": 0.0, "sim_hours": 0.0, "sim_days": 0.0, "sim_speed": 0.0, "paused": True},
-                wind_override_mph=None,
-                wind_override_dir_deg=None,
-                flare_override_mscfh=None,
+                wind_override_mph=ov.get("wind_mph"),
+                wind_override_dir_deg=ov.get("wind_dir_deg"),
+                flare_override_mscfh=ov.get("flare_mscfh"),
                 plume={"available": True, "device": "standby", "max_conc_ppm": 0.0, "plume_extent_m": 0.0},
                 physicsnemo={"available": False},
                 history=[],
                 active_cyber_drill=None,
-                cyber_ids={"ids": {"status": "NOMINAL", "alert_count": len(site.list_skids().get("skids", {}) and []), "highest_severity": "OK", "alerts": []}, "audit": {"count": 0, "events": []}},
+                cyber_ids={"ids": {"status": "NOMINAL", "alert_count": 0, "highest_severity": "OK", "alerts": []}, "audit": {"count": 0, "events": []}},
             )
             site_alerts = snap.get("site_ids_alerts") or []
             if site_alerts:
@@ -279,6 +283,7 @@ async def list_sites():
 
 class SiteSelectRequest(BaseModel):
     site_id: str
+    preserve_state: bool = False
 
 
 @app.post("/api/sites/select")
@@ -297,12 +302,57 @@ async def select_site(req: SiteSelectRequest):
     async with rt.lock:
         await rt.registry.select(sid, CACHE_DIR)
         rt.active_cyber_drill = None
-        await rt._reset_active_site_internal()
+        if req.preserve_state or rt.active_fleet_event is not None:
+            ov = rt.site_overrides.get(sid) or {}
+            rt.wind_override_mph = ov.get("wind_mph")
+            rt.wind_override_dir_deg = ov.get("wind_dir_deg")
+            rt.flare_override_mscfh = ov.get("flare_mscfh")
+            rt.history.clear()
+            await rt._reset_warp_plume()
+            await rt.execute_step(10.0, n_sub=1, commit=False)
+        else:
+            await rt._reset_active_site_internal()
         state = rt.build_state_payload()
         profile = rt.site.build_profile(state)
     if rt.ws_clients:
         await rt._broadcast_ws(state)
     return {"active_site_id": rt.registry.active_site_id, "profile": profile, "state": state}
+
+
+class FleetScenarioRequest(BaseModel):
+    scenario_id: str
+
+
+@app.get("/api/fleet/overview")
+async def get_fleet_overview():
+    """Return live Gulf Coast Fleet Command overview across all registered industrial sites."""
+    _touch()
+    return await build_fleet_overview(rt, CACHE_DIR)
+
+
+@app.post("/api/fleet/scenario")
+async def trigger_fleet_scenario(req: FleetScenarioRequest):
+    """Execute a synchronized regional multi-site disruption scenario across all 3 Gulf Coast facilities."""
+    _touch()
+    try:
+        await set_ot_spoof(active=False)
+    except Exception:
+        pass
+    try:
+        return await execute_fleet_scenario(rt, CACHE_DIR, req.scenario_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/fleet/reset")
+async def reset_all_fleet():
+    """Restore all 3 Gulf Coast facilities to nominal baselines and clear regional events."""
+    _touch()
+    try:
+        await set_ot_spoof(active=False)
+    except Exception:
+        pass
+    return await reset_fleet(rt, CACHE_DIR)
 
 
 @app.get("/api/sites/compare")
@@ -826,7 +876,7 @@ async def _execute_agentic_tool(name: str, args: Dict[str, Any]):
         return {"unit_id": uid, "skid_summary": sk.get("summary"), "alarms": sk.get("alarms")}, actions, f"updated {uid} skid ({(sk.get('summary') or {}).get('alarm_count', 0)} alarm)"
 
     if name == "compare_sites":
-        comp = await compare_sites()
+        comp = await build_fleet_overview(rt, CACHE_DIR)
         return comp, actions, f"compared {comp['site_count']} facilities"
 
     if name == "switch_active_site":

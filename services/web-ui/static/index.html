@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Gulf Coast Cyber — Industrial Co-Sim Digital Twin</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=0.7" />
 </head>
 <body>
   <div id="canvas-3d"></div>
@@ -15,6 +15,7 @@
       <select id="site-selector" class="site-select" title="Switch active industrial facility">
         <option value="motiva_port_arthur">Motiva Port Arthur</option>
       </select>
+      <button id="btn-toggle-fleet" class="btn-fleet nowrap" title="Open Gulf Coast Fleet Command & Multi-Site Regional View">🌐 Fleet</button>
       <span id="solver-badges" class="solver-pill" title="Active industrial physics solvers">5 Solvers</span>
     </div>
 
@@ -176,6 +177,31 @@
     </section>
   </aside>
 
+  <!-- Gulf Coast Multi-Site Fleet Command Overlay -->
+  <div id="fleet-modal" class="fleet-modal" style="display:none;">
+    <div class="fleet-head">
+      <div class="fleet-title-group">
+        <span class="badge-ind nowrap">FLEET COMMAND</span>
+        <strong>Gulf Coast Regional Digital Twin Corridor</strong>
+        <div id="fleet-totals-pills" class="fleet-pills"></div>
+      </div>
+      <div class="fleet-head-actions">
+        <button id="btn-fleet-briefing" class="btn-accent btn-xs nowrap" title="Ask Agentic Copilot for an executive cross-site risk briefing">🤖 AI Fleet Briefing</button>
+        <button id="btn-fleet-reset" class="btn-subtle btn-xs nowrap" title="Restore all 3 Gulf Coast facilities to nominal baseline">✅ Restore All 3 Sites</button>
+        <button id="btn-close-fleet" class="btn-subtle btn-xs" title="Close Fleet Command">✕</button>
+      </div>
+    </div>
+
+    <div class="fleet-scenario-bar">
+      <span class="fleet-scen-label nowrap">REGIONAL DISRUPTIONS:</span>
+      <div id="fleet-scenario-buttons" class="fleet-scen-btns"></div>
+    </div>
+    <div id="fleet-event-banner" class="fleet-event-banner" style="display:none;"></div>
+
+    <div id="fleet-map-wrap" class="fleet-map-wrap"></div>
+    <div id="fleet-cards-grid" class="fleet-cards-grid"></div>
+  </div>
+
   <!-- Tier-2 Interactive Multi-Unit Equipment Skid P&ID Drill-Down Modal -->
   <div id="skid-modal" class="skid-modal" style="display:none;">
     <div class="cam-head">
@@ -255,6 +281,6 @@
     </form>
   </div>
 
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="/app.js?v=0.7"></script>
 </body>
 </html>

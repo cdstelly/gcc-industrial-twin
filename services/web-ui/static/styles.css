@@ -315,3 +315,94 @@ html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: 
 .chat-chips button { background: rgba(30, 41, 59, 0.9); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 12px; padding: 3px 8px; font-size: 10px; cursor: pointer; }
 .chat-form { display: flex; gap: 6px; }
 .chat-form input { flex: 1; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(148, 163, 184, 0.3); border-radius: 6px; padding: 6px 8px; color: var(--text); font-size: 11px; }
+
+/* Gulf Coast Fleet Command Button & Full-Viewport Overlay */
+.btn-fleet {
+  background: rgba(16, 185, 129, 0.16); color: #a7f3d0;
+  border: 1px solid rgba(16, 185, 129, 0.5); border-radius: 6px;
+  padding: 3px 8px; cursor: pointer; font-size: 11px; font-weight: 700; flex-shrink: 0;
+}
+.btn-fleet:hover, .btn-fleet.active { background: rgba(16, 185, 129, 0.28); border-color: #34d399; color: #fff; }
+.btn-fleet.has-alarm { background: rgba(153, 27, 27, 0.5); border-color: #ef4444; color: #fecaca; animation: fleetPulse 1.8s infinite; }
+@keyframes fleetPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.45); } 50% { box-shadow: 0 0 12px 2px rgba(239, 68, 68, 0.65); } }
+@keyframes corridorFlow { to { stroke-dashoffset: -28; } }
+
+.fleet-modal {
+  position: fixed; top: var(--topbar-bottom); left: 12px; right: 12px; bottom: 12px; z-index: 40;
+  display: flex; flex-direction: column; gap: 8px; overflow-y: auto;
+  background: rgba(5, 10, 20, 0.97); backdrop-filter: blur(16px);
+  border: 1px solid rgba(56, 189, 248, 0.5); border-radius: 12px; padding: 11px 13px;
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.85);
+}
+.fleet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap; }
+.fleet-title-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; min-width: 0; }
+.fleet-pills { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.fleet-pill {
+  font-size: 9.5px; font-family: ui-monospace, Menlo, monospace; font-weight: 700;
+  padding: 2px 6px; border-radius: 99px;
+  background: rgba(15, 23, 42, 0.9); border: 1px solid rgba(56, 189, 248, 0.3); color: #bae6fd;
+}
+.fleet-head-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+
+.fleet-scenario-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  background: rgba(15, 23, 42, 0.78); border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 8px; padding: 6px 9px;
+}
+.fleet-scen-label { font-size: 10px; font-weight: 800; letter-spacing: 0.06em; color: var(--cyan); }
+.fleet-scen-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; }
+.fleet-scen-btn {
+  background: rgba(30, 41, 59, 0.92); color: var(--text); border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 7px; padding: 4px 10px; cursor: pointer; font-size: 11px; font-weight: 700;
+}
+.fleet-scen-btn:hover { border-color: #f59e0b; background: rgba(120, 53, 15, 0.35); color: #fef3c7; }
+.fleet-scen-btn.active { border-color: #ef4444; background: rgba(153, 27, 27, 0.55); color: #fecaca; }
+
+.fleet-event-banner {
+  padding: 7px 10px; border-radius: 8px; font-size: 11px; line-height: 1.45;
+  background: rgba(127, 29, 29, 0.42); border: 1px solid rgba(239, 68, 68, 0.7); color: #fecaca;
+}
+.fleet-map-wrap {
+  width: 100%; background: radial-gradient(ellipse at 50% 85%, #07192d 0%, #030a16 75%);
+  border: 1px solid rgba(56, 189, 248, 0.32); border-radius: 10px; padding: 6px 8px;
+}
+.fleet-map-wrap svg { width: 100%; height: auto; max-height: 235px; display: block; }
+.fleet-corridor-line { stroke-dasharray: 8 6; animation: corridorFlow 1.8s linear infinite; }
+.fleet-pin { cursor: pointer; }
+.fleet-pin:hover .pin-core { filter: brightness(1.25); }
+
+.fleet-cards-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; flex: 1;
+}
+.fleet-card {
+  display: flex; flex-direction: column; gap: 7px;
+  background: rgba(10, 18, 32, 0.94); border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 10px; padding: 10px 11px;
+}
+.fleet-card.is-active { border-color: rgba(34, 211, 238, 0.72); box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.25); }
+.fleet-card.is-critical { border-color: rgba(239, 68, 68, 0.8); background: rgba(28, 12, 18, 0.92); }
+.fc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
+.fc-title { font-size: 13px; font-weight: 800; color: #f8fafc; }
+.fc-sub { font-size: 10px; color: var(--muted); margin-top: 1px; }
+.fc-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.fc-kpi {
+  background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 6px; padding: 5px 7px;
+}
+.fc-kpi .k { font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.fc-kpi .v { font-size: 11px; font-weight: 700; font-family: ui-monospace, Menlo, monospace; color: #f1f5f9; margin-top: 1px; }
+.fc-zones { display: flex; flex-direction: column; gap: 4px; }
+.fc-zrow { display: grid; grid-template-columns: 1fr 64px 44px; align-items: center; gap: 6px; font-size: 10px; font-family: ui-monospace, Menlo, monospace; }
+.fc-zbar { height: 6px; border-radius: 99px; background: rgba(30, 41, 59, 0.95); overflow: hidden; }
+.fc-zbar-fill { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #0ea5e9, #22d3ee); }
+.fc-zbar-fill.warn { background: linear-gradient(90deg, #f59e0b, #ef4444); }
+.fc-alert-box {
+  padding: 5px 7px; border-radius: 6px; font-size: 10px; line-height: 1.35;
+  background: rgba(127, 29, 29, 0.38); border: 1px solid rgba(239, 68, 68, 0.55); color: #fecaca;
+}
+.fc-ok-box {
+  padding: 5px 7px; border-radius: 6px; font-size: 10px;
+  background: rgba(6, 78, 59, 0.25); border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7;
+}
+.fc-meta-row { display: flex; justify-content: space-between; gap: 6px; font-size: 10px; color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
+.fc-actions { display: grid; grid-template-columns: 1.4fr 1fr; gap: 6px; margin-top: auto; padding-top: 2px; }

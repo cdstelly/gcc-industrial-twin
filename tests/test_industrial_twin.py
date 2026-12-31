@@ -234,7 +234,7 @@ def _mcp_rpc(method: str, params: dict, session_id: str | None = None, req_id: i
 def test_09_twin_mcp_server_and_tools():
     h = get_json(f"{MCP}/health")
     assert h["status"] == "ok"
-    assert h["tool_count"] == 15, f"Expected 15 fleet MCP tools, got {h}"
+    assert h["tool_count"] == 16, f"Expected 16 fleet MCP tools, got {h}"
     assert h["site_tool_count"] == 13
     assert "motiva_port_arthur" in h["site_endpoints"]
     assert "sabine_pass_lng" in h["site_endpoints"]
@@ -243,7 +243,7 @@ def test_09_twin_mcp_server_and_tools():
     assert "switch_active_site" in h["tools"]
 
     tools_rest = get_json(f"{MCP}/tools")
-    assert len(tools_rest["tools"]) == 15
+    assert len(tools_rest["tools"]) == 16
 
     # Real MCP Streamable HTTP JSON-RPC handshake + tools/call
     init_resp, sid = _mcp_rpc(
@@ -274,7 +274,8 @@ def test_09_twin_mcp_server_and_tools():
 
     list_resp, sid = _mcp_rpc("tools/list", {}, session_id=sid, req_id=2)
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
-    assert len(tool_names) == 15
+    assert len(tool_names) == 16
+    assert "run_fleet_scenario" in tool_names
     assert "inspect_unit" in tool_names
     assert "list_and_compare_sites" in tool_names
 
@@ -349,7 +350,7 @@ def test_10_spatial_cameras_and_plant_chat():
 
     # 4. Verify web-ui nginx proxy to twin-mcp
     proxy_mcp = get_json(f"{UI}/mcp-api/health")
-    assert proxy_mcp["status"] == "ok" and proxy_mcp["tool_count"] == 15
+    assert proxy_mcp["status"] == "ok" and proxy_mcp["tool_count"] == 16
 
     # Leave clock running cleanly at 60x
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
@@ -772,6 +773,74 @@ def test_17_basf_geismar_verbund_fmu_toxic_plume_and_mcp():
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
 
 
+def test_18_gulf_coast_fleet_overview_regional_scenarios_and_mcp():
+    # 1. Verify GET /api/fleet/overview across all 3 Gulf Coast facilities
+    ov = get_json(f"{BASE}/api/fleet/overview")
+    assert ov["site_count"] == 3
+    assert len(ov["corridors"]) == 3
+    assert len(ov["scenarios"]) == 4
+    assert ov["totals"]["facilities"] == 3
+    assert ov["totals"]["units"] == 59
+    assert ov["totals"]["skids"] == 10
+    assert ov["totals"]["skid_assets"] == 104
+
+    # 2. Run Coordinated Gulf Coast ICS Cyber Campaign across all 3 facilities at once
+    cy = post_json(f"{BASE}/api/fleet/scenario", {"scenario_id": "fleet_coordinated_cyber"}, timeout=45)
+    assert cy["active_event"]["id"] == "fleet_coordinated_cyber"
+    assert cy["totals"]["highest_severity"] == "CRITICAL"
+    assert cy["totals"]["ids_alerts"] >= 3
+    by_id = {s["site_id"]: s for s in cy["sites"]}
+    assert by_id["motiva_port_arthur"]["status"] == "CRITICAL"
+    assert by_id["sabine_pass_lng"]["status"] == "CRITICAL"
+    assert by_id["basf_geismar"]["status"] == "CRITICAL"
+
+    # 3. Verify preserve_state=True enters BASF Geismar directly inside the active toxic Cl2 breach
+    sw = post_json(f"{BASE}/api/sites/select", {"site_id": "basf_geismar", "preserve_state": True}, timeout=30)
+    assert sw["active_site_id"] == "basf_geismar"
+    assert sw["state"]["unit_skids"]["PHOSGENE-1"]["summary"]["toxic_release"] is True
+    assert sw["state"]["plume"]["color_hex"] == "#84cc16"
+
+    # 4. Run Cat-3 Gulf Hurricane Landfall -> 115+ mph coastal winds & marine shut-ins
+    hurr = post_json(f"{BASE}/api/fleet/scenario", {"scenario_id": "fleet_cat3_hurricane"}, timeout=45)
+    assert hurr["active_event"]["id"] == "fleet_cat3_hurricane"
+    h_by = {s["site_id"]: s for s in hurr["sites"]}
+    assert h_by["sabine_pass_lng"]["wind_mph"] >= 110.0
+    assert "BERTH-1" in h_by["sabine_pass_lng"]["offline_units"]
+    assert "BARGE-DOCK" in h_by["basf_geismar"]["offline_units"]
+
+    # 5. Reset entire fleet cleanly & verify via /mcp fleet tool `run_fleet_scenario`
+    rst = post_json(f"{BASE}/api/fleet/reset", {}, timeout=30)
+    assert rst["active_event"] is None
+    assert rst["totals"]["ids_alerts"] == 0
+
+    init_fl, sid_fl = _mcp_rpc(
+        "initialize",
+        {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "fleet-scen-verify", "version": "1.0"}},
+        req_id=40,
+        endpoint="/mcp",
+    )
+    assert "result" in init_fl
+    fl_notif = urllib.request.Request(
+        f"{MCP}/mcp",
+        data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "mcp-session-id": sid_fl},
+        method="POST",
+    )
+    with urllib.request.urlopen(fl_notif, timeout=10):
+        pass
+    mcp_res, _ = _mcp_rpc(
+        "tools/call",
+        {"name": "run_fleet_scenario", "arguments": {"action": "overview"}},
+        session_id=sid_fl,
+        req_id=41,
+        endpoint="/mcp",
+    )
+    mcp_ov = json.loads(mcp_res["result"]["content"][0]["text"])
+    assert mcp_ov["totals"]["facilities"] == 3
+    post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"}, timeout=30)
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
+
+
 if __name__ == "__main__":
     tests = [
         test_01_health_and_solvers,
@@ -791,6 +860,7 @@ if __name__ == "__main__":
         test_15_sabine_pass_lng_site_switch_physics_skids_and_ids,
         test_16_per_site_mcp_endpoints_and_cross_site_comparison,
         test_17_basf_geismar_verbund_fmu_toxic_plume_and_mcp,
+        test_18_gulf_coast_fleet_overview_regional_scenarios_and_mcp,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)
