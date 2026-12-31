@@ -480,6 +480,61 @@ def test_13_multi_skid_fccu_dcu_hcu_physics_and_ids():
     assert ids_end["alert_count"] == 0, f"Expected 0 alerts after reset: {ids_end}"
 
 
+def test_14_site_pack_registry_and_schema():
+    # 1. Verify SiteRegistry endpoints & active site metadata
+    sites = get_json(f"{BASE}/api/sites")
+    assert sites["active_site_id"] == "motiva_port_arthur"
+    assert sites["count"] >= 1
+    assert any(s["site_id"] == "motiva_port_arthur" and s["active"] is True for s in sites["sites"])
+
+    # 2. Verify schema-driven UI contract & OT manifest contract
+    prof = get_json(f"{BASE}/api/plant/profile")
+    assert prof["site_id"] == "motiva_port_arthur"
+    ui = prof["ui_schema"]
+    assert len(ui["controls"]) == 4
+    assert len(ui["outage_buttons"]) == 6
+    assert len(ui["cyber_scenarios"]) == 6
+    assert len(ui["trend_series"]) == 3
+    assert set(ui["skid_unit_ids"]) == {"VPS-5", "FCCU-3", "DCU-2", "HCU-2"}
+
+    st = get_json(f"{BASE}/api/sim/state")
+    assert st["site_id"] == "motiva_port_arthur"
+    assert len(st["ui_cards"]["eos_cards"]) == 4
+    assert len(st["ui_cards"]["physics_cards"]) == 6
+    assert st["ot_manifest"]["site_id"] == "motiva_port_arthur"
+    assert len(st["ot_manifest"]["coil_unit_map"]) == 6
+
+    # 3. Verify site re-selection round-trip cleanly resets and returns full profile + state
+    sel = post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"})
+    assert sel["active_site_id"] == "motiva_port_arthur"
+    assert sel["profile"]["site_id"] == "motiva_port_arthur"
+    assert sel["state"]["site_id"] == "motiva_port_arthur"
+
+    # 4. Verify parameterized Warp plume supports dense_vapor mode & custom domain span
+    wp_dense = post_json(
+        f"{WARP}/plume/step",
+        {
+            "sim_dt_s": 60.0,
+            "source_x_m": 0.0,
+            "source_z_m": 0.0,
+            "source_elev_m": 30.0,
+            "domain_span_m": 3200.0,
+            "meters_per_scene_unit": 20.0,
+            "buoyancy_mode": "dense_vapor",
+            "emission_rate_mscfh": 120.0,
+            "wind_mph": 12.0,
+            "wind_dir_deg": 180.0,
+        },
+    )
+    assert wp_dense["buoyancy_mode"] == "dense_vapor"
+    assert wp_dense["domain_span_m"] == 3200.0
+    assert wp_dense["max_conc_ppm"] > 0.5
+    post_json(f"{WARP}/plume/reset", {})
+
+    # Leave clock running cleanly at 60x
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
+
+
 if __name__ == "__main__":
     tests = [
         test_01_health_and_solvers,
@@ -495,6 +550,7 @@ if __name__ == "__main__":
         test_11_cyber_lab_fdi_spoof_and_ids,
         test_12_vps5_equipment_skid_cascading_physics_and_attacks,
         test_13_multi_skid_fccu_dcu_hcu_physics_and_ids,
+        test_14_site_pack_registry_and_schema,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)

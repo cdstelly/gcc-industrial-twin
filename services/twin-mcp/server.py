@@ -27,10 +27,10 @@ PORT = int(os.getenv("PORT", "8096"))
 mcp = FastMCP(
     "gcc-industrial-twin",
     instructions=(
-        "Query live Motiva Port Arthur industrial digital twin telemetry (22 units, 182 OSM tanks, "
-        "pandapipes Darcy-Weisbach hydraulics, 5-stage Peng-Robinson VLE, native VPS5HeaterCDU FMU, "
-        "NVIDIA Warp 1.20 3D flare plume, OPC-UA/Modbus OT audit, spatial camera/FLIR feeds) and run "
-        "safe SimClock what-if simulations."
+        "Query live Gulf Coast Cyber industrial digital twin telemetry across the active facility "
+        "(units, OSM storage tanks, pandapipes Darcy-Weisbach hydraulics, thermo/CoolProp EOS, "
+        "Tier-2 equipment skids, NVIDIA Warp 1.20 3D plume, OPC-UA/Modbus OT audit & Physics-Residual IDS, "
+        "and spatial camera/FLIR feeds) and run safe SimClock what-if simulations."
     ),
 )
 
@@ -55,10 +55,13 @@ async def get_plant_overview() -> str:
     st = await _get(f"{COSIM_URL}/api/sim/state")
     return json.dumps(
         {
+            "site_id": st.get("site_id"),
             "site_name": st.get("site_name"),
+            "facility_type": st.get("facility_type"),
             "clock": st.get("clock"),
             "offline_units": st.get("offline_units"),
             "utilities": st.get("utilities"),
+            "ui_cards": st.get("ui_cards"),
             "products_bpcd": st.get("products_bpcd"),
             "thermo": st.get("thermo"),
             "steam": st.get("steam"),
@@ -222,9 +225,12 @@ async def run_or_contain_cyber_drill(action: str = "contain", scenario_id: str =
 
 
 @mcp.tool()
-async def inspect_vps5_skid(tag: str = "", unit_id: str = "VPS-5") -> str:
-    """Inspect any Tier-2 Unit Equipment Skid ('VPS-5' 14 assets, 'FCCU-3' 10 assets, 'DCU-2' 10 assets, or 'HCU-2' 10 assets; default 'VPS-5')."""
-    uid = (unit_id or "VPS-5").strip().upper()
+async def inspect_vps5_skid(tag: str = "", unit_id: str = "") -> str:
+    """Inspect any Tier-2 Unit Equipment Skid on the active site (defaults to the site's primary skid, e.g., 'VPS-5')."""
+    uid = (unit_id or "").strip().upper()
+    if not uid:
+        skids = await _get(f"{COSIM_URL}/api/skids")
+        uid = (skids.get("order") or ["VPS-5"])[0]
     skid = await _get(f"{COSIM_URL}/api/skids/{uid}")
     if tag:
         u = tag.strip().upper()

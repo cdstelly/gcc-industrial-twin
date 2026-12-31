@@ -21,6 +21,10 @@ class PlumeStepRequest(BaseModel):
     sim_dt_s: float = 10.0
     source_x_m: float = -680.0
     source_z_m: float = 22.0
+    source_elev_m: float = 115.0
+    domain_span_m: float = 4400.0
+    meters_per_scene_unit: float = 25.0
+    buoyancy_mode: str = "buoyant_flare"
     emission_rate_mscfh: float = 25.0
     wind_mph: float = 10.0
     wind_dir_deg: float = 155.0
@@ -55,6 +59,10 @@ def step_plume(req: PlumeStepRequest):
         wind_mph=req.wind_mph,
         wind_dir_deg=req.wind_dir_deg,
         ambient_temp_k=req.ambient_temp_k,
+        domain_span_m=req.domain_span_m,
+        meters_per_scene_unit=req.meters_per_scene_unit,
+        source_elev_m=req.source_elev_m,
+        buoyancy_mode=req.buoyancy_mode,
     )
 
 

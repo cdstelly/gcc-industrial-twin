@@ -16,6 +16,7 @@ const state = {
 };
 
 let scene, camera, renderer, controls, raycaster, mouse;
+let siteGroup = null;
 let satMesh = null;
 let instTanks = null;
 let instTankLiquid = null;
@@ -28,6 +29,7 @@ let unitMeshes = {};
 let skidHalos = {};
 let clickableUnits = [];
 let camAnimFrame = 0;
+let sendChatQuestionGlobal = () => {};
 
 const fmt = (n) => Number(n ?? 0).toLocaleString("en-US");
 
@@ -117,13 +119,56 @@ function init3D() {
   loop();
 }
 
+function disposeScene() {
+  if (siteGroup) {
+    siteGroup.traverse((obj) => {
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        mats.forEach((m) => {
+          if (m.map) m.map.dispose();
+          m.dispose();
+        });
+      }
+    });
+    scene.remove(siteGroup);
+  }
+  siteGroup = new THREE.Group();
+  scene.add(siteGroup);
+  satMesh = null;
+  instTanks = null;
+  instTankLiquid = null;
+  instPlume = null;
+  windArrow = null;
+  camGroup = null;
+  camBeacons = {};
+  clickableCams = [];
+  unitMeshes = {};
+  skidHalos = {};
+  clickableUnits = [];
+}
+
 function buildSceneFromProfile(profile) {
+  disposeScene();
   const bb = profile.satellite_bbox;
   const mpu = bb.meters_per_unit || 25.0;
+  const ui = profile.ui_schema || {};
+  const siteId = profile.site_id || "default";
+
+  // Frame camera from active site schema
+  if (Array.isArray(ui.default_camera_pos) && ui.default_camera_pos.length === 3) {
+    camera.position.set(...ui.default_camera_pos);
+  }
+  if (Array.isArray(ui.default_camera_target) && ui.default_camera_target.length === 3) {
+    controls.target.set(...ui.default_camera_target);
+  }
+  controls.update();
 
   // Satellite aerial plane (exact EPSG:3857 1:1 conformal alignment)
   const texLoader = new THREE.TextureLoader();
-  texLoader.load("/api/plant/satellite-image?v=3857", (tex) => {
+  const activeGroup = siteGroup;
+  texLoader.load(`/api/plant/satellite-image?site=${encodeURIComponent(siteId)}&v=3857`, (tex) => {
+    if (activeGroup !== siteGroup) { tex.dispose(); return; }
     tex.colorSpace = THREE.SRGBColorSpace;
     satMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(bb.plane_size_units, bb.plane_size_units),
@@ -131,25 +176,26 @@ function buildSceneFromProfile(profile) {
     );
     satMesh.rotation.x = -Math.PI / 2;
     satMesh.position.y = 0.05;
-    scene.add(satMesh);
+    satMesh.visible = state.showSat;
+    siteGroup.add(satMesh);
   });
 
   // OSM perimeter fence
   const fencePts = (profile.geospatial?.fence_scene || []).map(([x, z]) => new THREE.Vector3(x, 0.25, z));
   if (fencePts.length > 2) {
     const fGeo = new THREE.BufferGeometry().setFromPoints(fencePts);
-    scene.add(new THREE.Line(fGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8, opacity: 0.75, transparent: true })));
+    siteGroup.add(new THREE.Line(fGeo, new THREE.LineBasicMaterial({ color: 0x38bdf8, opacity: 0.75, transparent: true })));
   }
 
-  // 77 OSM named pipelines
+  // OSM named pipelines
   for (const p of profile.geospatial?.pipelines || []) {
     const pts = (p.points_scene || []).map(([x, z]) => new THREE.Vector3(x, 0.35, z));
     if (pts.length < 2) continue;
     const geo = new THREE.BufferGeometry().setFromPoints(pts);
-    scene.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: p.color || "#06b6d4", opacity: 0.7, transparent: true })));
+    siteGroup.add(new THREE.Line(geo, new THREE.LineBasicMaterial({ color: p.color || "#06b6d4", opacity: 0.7, transparent: true })));
   }
 
-  // 182 OSM storage tanks: translucent steel shells + live rising/falling inner liquid columns
+  // OSM storage tanks: translucent steel shells + live rising/falling inner liquid columns
   const tanks = profile.geospatial?.tanks || [];
   if (tanks.length) {
     const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 18);
@@ -181,21 +227,22 @@ function buildSceneFromProfile(profile) {
     instTanks.instanceColor.needsUpdate = true;
     instTankLiquid.instanceMatrix.needsUpdate = true;
     instTankLiquid.instanceColor.needsUpdate = true;
-    scene.add(instTankLiquid);
-    scene.add(instTanks);
+    siteGroup.add(instTankLiquid);
+    siteGroup.add(instTanks);
   }
 
-  // 3D Wind Direction Arrow above FL-MAIN
-  const flUnit = (profile.units || []).find((u) => u.id === "FL-MAIN");
+  // 3D Wind Direction Arrow anchored above site's primary flare / vent unit
+  const anchorId = ui.wind_anchor_unit || "FL-MAIN";
+  const flUnit = (profile.units || []).find((u) => u.id === anchorId) || (profile.units || [])[0];
   const flPos = flUnit ? new THREE.Vector3(flUnit.scene_xy[0], 12, flUnit.scene_xy[1]) : new THREE.Vector3(-27, 12, 1);
   windArrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), flPos, 11, 0x38bdf8, 2.8, 1.8);
-  scene.add(windArrow);
+  siteGroup.add(windArrow);
 
   camGroup = new THREE.Group();
-  scene.add(camGroup);
+  siteGroup.add(camGroup);
 
-  // 22 Process Units + glowing ground ring halos on units with Tier-2 Equipment Skids
-  const skidUnitIds = new Set(["VPS-5", "FCCU-3", "DCU-2", "HCU-2"]);
+  // Process Units + glowing ground ring halos on units with Tier-2 Equipment Skids
+  const skidUnitIds = new Set(ui.skid_unit_ids || []);
   for (const u of profile.units || []) {
     const [sx, sz] = u.scene_xy;
     const r = Math.max(0.8, (u.real_diam_m * 0.5) / (mpu * 1.4));
@@ -204,7 +251,7 @@ function buildSceneFromProfile(profile) {
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r, h, 20), mat);
     mesh.position.set(sx, h * 0.5 + 0.1, sz);
     mesh.userData = { unitId: u.id };
-    scene.add(mesh);
+    siteGroup.add(mesh);
     unitMeshes[u.id] = mesh;
     clickableUnits.push(mesh);
 
@@ -215,17 +262,119 @@ function buildSceneFromProfile(profile) {
       );
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(sx, 0.14, sz);
-      scene.add(ring);
+      siteGroup.add(ring);
       skidHalos[u.id] = ring;
     }
   }
 
   // 3D NVIDIA Warp Volumetric Plume (InstancedMesh pool up to 400 voxels)
   const voxGeo = new THREE.SphereGeometry(1.0, 10, 10);
-  const voxMat = new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.32, depthWrite: false });
+  const voxMat = new THREE.MeshBasicMaterial({ color: ui.plume_color || 0xf97316, transparent: true, opacity: 0.32, depthWrite: false });
   instPlume = new THREE.InstancedMesh(voxGeo, voxMat, 400);
   instPlume.count = 0;
-  scene.add(instPlume);
+  siteGroup.add(instPlume);
+}
+
+function formatControlVal(c, val) {
+  const num = Number(val ?? c.default ?? 0);
+  const dec = Number(c.decimals ?? 0);
+  const txt = dec > 0 ? num.toFixed(dec) : fmt(Math.round(num));
+  return c.unit ? `${txt} ${c.unit}` : txt;
+}
+
+function applySiteUISchema(profile) {
+  const ui = profile.ui_schema || {};
+  state.activeSkidUnit = ui.default_skid_unit || (ui.skid_unit_ids || [])[0] || "VPS-5";
+  state.selectedSkidTag = null;
+  state.renderedControlsSkid = null;
+  state.selectedUnit = null;
+  state.selectedTank = null;
+  const insp = document.getElementById("inspector-card");
+  if (insp) insp.style.display = "none";
+
+  // Left-panel dynamic controls
+  const cTitle = document.getElementById("controls-title");
+  if (cTitle && ui.controls_title) cTitle.textContent = ui.controls_title;
+  const ctrlList = document.getElementById("process-controls-list");
+  if (ctrlList) {
+    const ctrls = ui.controls || [];
+    ctrlList.innerHTML = ctrls.map((c) => `
+      <label class="slider-row">
+        <span>${c.label}</span>
+        <strong id="${c.lbl_id || `lbl-${c.key}`}" data-ctrl-lbl="${c.key}">${formatControlVal(c, c.default)}</strong>
+        <input id="${c.id || `sl-${c.key}`}" data-ctrl-key="${c.key}" type="range" min="${c.min}" max="${c.max}" step="${c.step}" value="${c.default}" />
+      </label>
+    `).join("");
+    ctrlList.querySelectorAll("input[data-ctrl-key]").forEach((inp) => {
+      const key = inp.dataset.ctrlKey;
+      const spec = ctrls.find((x) => x.key === key) || {};
+      const lbl = ctrlList.querySelector(`strong[data-ctrl-lbl="${key}"]`);
+      inp.addEventListener("input", () => { if (lbl) lbl.textContent = formatControlVal(spec, inp.value); });
+      inp.addEventListener("change", async () => {
+        try {
+          const st = await postJson("/api/sim/controls", { [key]: Number(inp.value) }, `ctrl_${key}`);
+          renderTelemetry(st);
+        } catch (e) { if (e.name !== "AbortError") console.error(e); }
+      });
+    });
+  }
+
+  // Dynamic outage buttons
+  const oTitle = document.getElementById("outage-title");
+  if (oTitle && ui.outage_title) oTitle.textContent = ui.outage_title;
+  const outWrap = document.getElementById("outage-buttons");
+  if (outWrap) {
+    outWrap.innerHTML = (ui.outage_buttons || []).map((b) =>
+      `<button data-unit="${b.unit}">${b.label}</button>`
+    ).join("");
+    outWrap.querySelectorAll("button[data-unit]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const st = await postJson("/api/sim/controls", { toggle_unit_outage: btn.dataset.unit });
+        renderTelemetry(st);
+      });
+    });
+  }
+
+  // Right-panel headers & trend legend
+  const tTitle = document.getElementById("tanks-title");
+  if (tTitle && ui.tanks_title) tTitle.textContent = ui.tanks_title;
+  const zCol = document.getElementById("zone-flow-col");
+  if (zCol && ui.zone_flow_col) zCol.textContent = ui.zone_flow_col;
+  const pTitle = document.getElementById("physics-title");
+  if (pTitle && ui.physics_title) pTitle.textContent = ui.physics_title;
+  const piTitle = document.getElementById("pipes-title");
+  if (piTitle && ui.pipes_title) piTitle.textContent = ui.pipes_title;
+
+  const leg = document.getElementById("trend-legend");
+  if (leg) {
+    leg.innerHTML = (ui.trend_series || []).map((s) =>
+      `<span class="leg-chip ${s.chip_cls || ""}" style="color:${s.color};border-color:${s.color}66">${s.label}</span>`
+    ).join("");
+  }
+
+  // Dynamic Cyber Lab scenario buttons
+  const drillWrap = document.getElementById("cyber-drill-buttons");
+  if (drillWrap) {
+    drillWrap.innerHTML = (ui.cyber_scenarios || []).map((sc) =>
+      `<button data-scenario="${sc.id}" title="${sc.summary || ""}">${sc.short_label || sc.name}</button>`
+    ).join("");
+    drillWrap.querySelectorAll("button[data-scenario]").forEach((btn) => {
+      btn.addEventListener("click", () => triggerCyberDrillGlobal(btn.dataset.scenario));
+    });
+  }
+
+  // Dynamic Chat quick-chips & placeholder
+  const chatInp = document.getElementById("chat-input");
+  if (chatInp && ui.chat_placeholder) chatInp.placeholder = ui.chat_placeholder;
+  const chipsWrap = document.getElementById("chat-chips");
+  if (chipsWrap) {
+    chipsWrap.innerHTML = (ui.chat_chips || []).map((ch) =>
+      `<button data-q="${ch.q.replace(/"/g, "&quot;")}">${ch.label}</button>`
+    ).join("");
+    chipsWrap.querySelectorAll("button[data-q]").forEach((b) => {
+      b.addEventListener("click", () => sendChatQuestionGlobal(b.dataset.q));
+    });
+  }
 }
 
 function updateTankLiquids3D(tanksState) {
@@ -297,17 +446,23 @@ function renderTrendChart(history) {
     ctx.stroke();
     return lastY;
   };
-  drawLine("crude_pct", "#38bdf8", 0, 100);
-  drawLine("export_pct", "#10b981", 0, 100);
-  drawLine("vps5_skin_f", "#f97316", 200, 900);
+  const series = state.profile?.ui_schema?.trend_series || [
+    { key: "crude_pct", color: "#38bdf8", min: 0, max: 100, unit: "%", decimals: 1 },
+    { key: "export_pct", color: "#10b981", min: 0, max: 100, unit: "%", decimals: 1 },
+    { key: "vps5_skin_f", color: "#f97316", min: 200, max: 900, unit: "°F", decimals: 0 },
+  ];
+  series.forEach((s) => drawLine(s.key, s.color, s.min, s.max));
 
   // Right-edge live numeric readouts + X-axis sim span
   const last = history[history.length - 1];
   const first = history[0];
   ctx.font = "9.5px ui-monospace, Menlo, monospace";
-  ctx.fillStyle = "#38bdf8"; ctx.fillText(`${Number(last.crude_pct).toFixed(1)}%`, W - padR + 4, padT + 14);
-  ctx.fillStyle = "#10b981"; ctx.fillText(`${Number(last.export_pct).toFixed(1)}%`, W - padR + 4, padT + 34);
-  ctx.fillStyle = "#f97316"; ctx.fillText(`${Math.round(last.vps5_skin_f)}°F`, W - padR + 4, padT + 54);
+  series.forEach((s, idx) => {
+    const val = Number(last[s.key] ?? 0);
+    const txt = s.decimals > 0 ? `${val.toFixed(s.decimals)}${s.unit || ""}` : `${Math.round(val)}${s.unit || ""}`;
+    ctx.fillStyle = s.color;
+    ctx.fillText(txt, W - padR + 4, padT + 14 + idx * 20);
+  });
   ctx.fillStyle = "#64748b";
   ctx.fillText(`${Number(first.sim_h).toFixed(1)}h`, padL, H - 3);
   ctx.fillText(`${Number(last.sim_h).toFixed(1)}h`, W - padR - 24, H - 3);
@@ -659,7 +814,8 @@ async function sendActiveSkidPatch(patch) {
 
 function renderSkidModal(unitSkids) {
   const skids = unitSkids || state.live?.unit_skids || {};
-  const order = ["VPS-5", "FCCU-3", "DCU-2", "HCU-2"].filter((id) => Boolean(skids[id]));
+  const schemaOrder = state.profile?.ui_schema?.skid_unit_ids || Object.keys(skids);
+  const order = schemaOrder.filter((id) => Boolean(skids[id]));
 
   // Sync topbar `⚙ Skids` alarm count + 3D ground ring halo colors even when modal is closed
   let totalAlarms = 0;
@@ -677,7 +833,7 @@ function renderSkidModal(unitSkids) {
 
   const modal = document.getElementById("skid-modal");
   if (!modal || modal.style.display === "none") return;
-  const skid = skids[state.activeSkidUnit] || skids["VPS-5"] || state.live?.vps5_skid;
+  const skid = skids[state.activeSkidUnit] || skids[order[0]] || state.live?.vps5_skid;
   if (!skid) return;
   const byTag = skid.equipment_by_tag || {};
 
@@ -917,22 +1073,32 @@ function renderTelemetry(st) {
     mesh.material.color.set(offSet.has(uid) ? "#334155" : (u?.color || "#22d3ee"));
   }
 
-  // EOS Summary
-  const eos = st.thermo || {};
-  document.getElementById("eos-summary").innerHTML = `
-    <div class="mini-item"><div class="k">Density (API/EOS)</div><div class="v">${eos.rho_api_kg_m3} kg/m³</div></div>
-    <div class="mini-item"><div class="k">Viscosity / Cp</div><div class="v">${eos.cp_j_kg_k} J/kg·K</div></div>
-    <div class="mini-item"><div class="k">CDU Flash VF</div><div class="v">${((eos.cdu_flash_vapor_frac || 0) * 100).toFixed(1)}%</div></div>
-    <div class="mini-item"><div class="k">Crude Sulfur</div><div class="v">${eos.sulfur_wt_pct}% wt</div></div>
-  `;
+  // Sync dynamic left-panel process sliders with live control_values (when not actively dragged)
+  const ctrlVals = st.control_values || {};
+  const ctrlSpecs = state.profile?.ui_schema?.controls || [];
+  for (const c of ctrlSpecs) {
+    if (ctrlVals[c.key] == null) continue;
+    const inp = document.querySelector(`#process-controls-list input[data-ctrl-key="${c.key}"]`);
+    const lbl = document.querySelector(`#process-controls-list strong[data-ctrl-lbl="${c.key}"]`);
+    if (inp && document.activeElement !== inp) inp.value = String(ctrlVals[c.key]);
+    if (lbl && document.activeElement !== inp) lbl.textContent = formatControlVal(c, ctrlVals[c.key]);
+  }
+
+  // EOS / Thermo Summary Cards (schema-driven from active SitePack)
+  const eosCards = st.ui_cards?.eos_cards || [];
+  if (eosCards.length) {
+    document.getElementById("eos-summary").innerHTML = eosCards
+      .map((c) => `<div class="mini-item"><div class="k">${c.k}</div><div class="v">${c.v}</div></div>`)
+      .join("");
+  }
 
   // Tank Zone Ullage Horizons
-  const zNames = { crude: "North Crude", heavy_resid: "Heavy Resid", intermediate: "Intermediate", day_tank: "Day-Tanks", export: "South Export" };
+  const zNames = state.profile?.ui_schema?.zone_labels || {};
   const zRows = Object.entries(st.zone_balances || {}).map(([zk, z]) => {
     const cls = z.alarm === "HH_ULLAGE" ? "alarm-hh" : z.alarm === "LL_SUCTION" ? "alarm-ll" : "";
     const nCls = z.net_flow_bpcd > 10 ? "pos" : z.net_flow_bpcd < -10 ? "neg" : "";
     const horizon = z.hours_to_hh_90 != null ? `HH ${z.hours_to_hh_90}h` : z.hours_to_ll_15 != null ? `LL ${z.hours_to_ll_15}h` : "Balanced";
-    return `<tr><td>${zNames[zk] || zk}</td><td class="${cls}">${z.fill_pct}%</td><td class="${nCls}">${z.net_flow_bpcd > 0 ? "+" : ""}${fmt(z.net_flow_bpcd)}</td><td>${horizon}</td></tr>`;
+    return `<tr><td>${zNames[zk] || z.label || zk}</td><td class="${cls}">${z.fill_pct}%</td><td class="${nCls}">${z.net_flow_bpcd > 0 ? "+" : ""}${fmt(z.net_flow_bpcd)}</td><td>${horizon}</td></tr>`;
   }).join("");
   document.getElementById("zone-tbody").innerHTML = zRows;
 
@@ -942,19 +1108,14 @@ function renderTelemetry(st) {
     `<tr><td title="${p.label}">${p.id.replace("PIPE_", "")}</td><td>${p.dp_bar}</td><td>${p.mdot_kg_s}</td><td>${p.velocity_m_s}</td></tr>`
   ).join("");
 
-  // Heater / Steam / Warp Plume cards
-  const ht = st.fmu?.vps5_fired_heater || {};
-  const stm = st.steam || {};
+  // Physics / Steam / Warp Plume cards (schema-driven from active SitePack)
   const pl = st.plume || {};
-  const ut = st.utilities || {};
-  document.getElementById("physics-cards").innerHTML = `
-    <div class="mini-item"><div class="k">VPS-5 Coil / Skin</div><div class="v">${ht.coil_out_f}°F / ${ht.tube_skin_f}°F</div></div>
-    <div class="mini-item"><div class="k">VPS-5 Fired Duty</div><div class="v">${ht.duty_mw} MW</div></div>
-    <div class="mini-item"><div class="k">600# Steam (IAPWS)</div><div class="v">${stm.enthalpy_kj_kg} kJ/kg</div></div>
-    <div class="mini-item"><div class="k">Mass Closure Err</div><div class="v">${ut.mass_closure_err_pct}%</div></div>
-    <div class="mini-item"><div class="k">Warp Plume (${pl.device || "cpu"})</div><div class="v">${pl.max_conc_ppm ?? 0} ppm · ${pl.plume_extent_m ?? 0}m</div></div>
-    <div class="mini-item"><div class="k">Warp Kernel</div><div class="v">${pl.kernel_us ?? 0} µs</div></div>
-  `;
+  const physCards = st.ui_cards?.physics_cards || [];
+  if (physCards.length) {
+    document.getElementById("physics-cards").innerHTML = physCards
+      .map((c) => `<div class="mini-item"><div class="k">${c.k}</div><div class="v">${c.v}</div></div>`)
+      .join("");
+  }
 
   updateTankLiquids3D(st.tanks);
   updateWindArrow(st.weather);
@@ -1076,6 +1237,7 @@ function wireUI() {
   const bindSlider = (id, lblId, fmtFn, key) => {
     const el = document.getElementById(id);
     const lbl = document.getElementById(lblId);
+    if (!el || !lbl) return;
     el.addEventListener("input", () => { lbl.textContent = fmtFn(el.value); });
     el.addEventListener("change", async () => {
       try {
@@ -1084,19 +1246,9 @@ function wireUI() {
       } catch (e) { if (e.name !== "AbortError") console.error(e); }
     });
   };
-  bindSlider("sl-receipt", "lbl-receipt", (v) => `${fmt(v)} BPCD`, "crude_receipt_bpcd");
-  bindSlider("sl-charge", "lbl-charge", (v) => `${fmt(v)} BPCD`, "crude_charge_bpcd");
-  bindSlider("sl-export", "lbl-export", (v) => `${fmt(v)} BPCD`, "export_demand_bpcd");
-  bindSlider("sl-api", "lbl-api", (v) => `${Number(v).toFixed(1)} °API`, "crude_api");
   bindSlider("sl-wind", "lbl-wind", (v) => `${Number(v).toFixed(1)} mph`, "wind_mph");
   bindSlider("sl-wind-dir", "lbl-wind-dir", (v) => `${v}°`, "wind_dir_deg");
 
-  document.querySelectorAll("#outage-buttons button").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const st = await postJson("/api/sim/controls", { toggle_unit_outage: btn.dataset.unit });
-      renderTelemetry(st);
-    });
-  });
   document.getElementById("btn-clear-outages").addEventListener("click", async () => {
     const st = await postJson("/api/sim/controls", { clear_outages: true });
     renderTelemetry(st);
@@ -1108,7 +1260,7 @@ function wireUI() {
     if (camGroup) camGroup.visible = state.showCams;
   });
   document.getElementById("btn-alarm-cue").addEventListener("click", () => {
-    const cue = state.live?.sensor_feeds?.recommended_cue_feed || "CAM-FLARE-IR";
+    const cue = state.live?.sensor_feeds?.recommended_cue_feed || state.profile?.ui_schema?.default_cue_feed || "CAM-FLARE-IR";
     openCameraModal(cue);
   });
   document.getElementById("btn-close-cam").addEventListener("click", () => {
@@ -1373,15 +1525,13 @@ function wireUI() {
       if (sendBtn) sendBtn.disabled = false;
     }
   };
+  sendChatQuestionGlobal = sendChatQuestion;
   document.getElementById("chat-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const inp = document.getElementById("chat-input");
     const q = inp.value;
     inp.value = "";
     sendChatQuestion(q);
-  });
-  document.querySelectorAll(".chat-chips button").forEach((b) => {
-    b.addEventListener("click", () => sendChatQuestion(b.dataset.q));
   });
   refreshLlmStatus();
 
@@ -1420,9 +1570,6 @@ function wireUI() {
     sendChatQuestion(prompt);
   };
 
-  document.querySelectorAll("#cyber-drill-buttons button").forEach((btn) => {
-    btn.addEventListener("click", () => triggerCyberDrill(btn.dataset.scenario));
-  });
   document.getElementById("btn-cyber-contain")?.addEventListener("click", containCyberDrill);
   document.getElementById("btn-cyber-triage")?.addEventListener("click", triageWithCopilot);
   document.getElementById("btn-ids-contain")?.addEventListener("click", containCyberDrill);
@@ -1486,16 +1633,44 @@ function wireUI() {
   });
 }
 
+async function switchSite(siteId) {
+  try {
+    // Close open site-specific modals before swapping
+    document.getElementById("skid-modal").style.display = "none";
+    document.getElementById("camera-modal").style.display = "none";
+    state.activeFeedId = null;
+    const res = await postJson("/api/sites/select", { site_id: siteId }, "site_switch");
+    state.profile = res.profile;
+    applySiteUISchema(res.profile);
+    buildSceneFromProfile(res.profile);
+    renderTelemetry(res.state);
+    layoutFloatingModals();
+  } catch (err) {
+    console.error("Site switch failed:", err);
+  }
+}
+
 async function boot() {
   init3D();
   wireUI();
 
-  const [health, profile, live] = await Promise.all([
+  const [health, sitesInfo, profile, live] = await Promise.all([
     fetch("/api/health").then((r) => r.json()),
+    fetch("/api/sites").then((r) => r.json()),
     fetch("/api/plant/profile").then((r) => r.json()),
     fetch("/api/sim/state").then((r) => r.json()),
   ]);
+
+  const siteSel = document.getElementById("site-selector");
+  if (siteSel && Array.isArray(sitesInfo?.sites)) {
+    siteSel.innerHTML = sitesInfo.sites
+      .map((s) => `<option value="${s.site_id}"${s.active ? " selected" : ""}>${s.short_name}</option>`)
+      .join("");
+    siteSel.addEventListener("change", () => switchSite(siteSel.value));
+  }
+
   state.profile = profile;
+  applySiteUISchema(profile);
   buildSceneFromProfile(profile);
   renderTelemetry(live);
 
@@ -1508,7 +1683,20 @@ async function boot() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
   ws.onmessage = (ev) => {
-    try { renderTelemetry(JSON.parse(ev.data)); } catch {}
+    try {
+      const msg = JSON.parse(ev.data);
+      if (state.profile && msg.site_id && msg.site_id !== state.profile.site_id) {
+        fetch("/api/plant/profile").then((r) => r.json()).then((prof) => {
+          state.profile = prof;
+          if (siteSel) siteSel.value = prof.site_id;
+          applySiteUISchema(prof);
+          buildSceneFromProfile(prof);
+          renderTelemetry(msg);
+        });
+      } else {
+        renderTelemetry(msg);
+      }
+    } catch {}
   };
   ws.onclose = () => {
     setInterval(async () => {

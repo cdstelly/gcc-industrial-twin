@@ -113,36 +113,49 @@ class WarpPlumeSolver:
         wind_mph: float,
         wind_dir_deg: float,
         ambient_temp_k: float = 295.0,
+        domain_span_m: float = DOMAIN_SPAN_M,
+        meters_per_scene_unit: float = METERS_PER_SCENE_UNIT,
+        source_elev_m: float = 115.0,
+        buoyancy_mode: str = "buoyant_flare",
     ) -> Dict[str, Any]:
         # Convert meteorological wind direction (degrees FROM North clockwise) into velocity vector (ux East, uz South)
         wind_ms = max(0.5, wind_mph * 0.44704)
         blow_to_rad = math.radians((wind_dir_deg + 180.0) % 360.0)
         ux = wind_ms * math.sin(blow_to_rad)      # +X = East
         uz = -wind_ms * math.cos(blow_to_rad)     # -Z = North, +Z = South
-        # Buoyant plume rise scales mildly with flare heat release
-        uy = min(2.2, 0.35 + 0.004 * max(0.0, emission_rate_mscfh))
+        # Buoyant flare rises (+uy) while cold cryogenic dense vapor (e.g., -162°C LNG/CH4) stays low / slumps
+        if buoyancy_mode == "dense_vapor":
+            uy = -0.14
+        else:
+            uy = min(2.2, 0.35 + 0.004 * max(0.0, emission_rate_mscfh))
+
+        span_m = max(400.0, float(domain_span_m))
+        mpu = max(1.0, float(meters_per_scene_unit))
+        dx = span_m / NX
+        dz = span_m / NZ
+        dy = DY
 
         # Atmospheric Pasquill-Gifford neutral/slightly unstable eddy diffusivities (m^2/s)
         kh = 32.0 + 2.8 * wind_ms
-        kz = 6.5 + 0.6 * wind_ms
+        kz = (3.2 + 0.35 * wind_ms) if buoyancy_mode == "dense_vapor" else (6.5 + 0.6 * wind_ms)
         decay = 0.00045
 
-        # Map flare stack tip (115 m elevation) to grid indices
-        src_ix = max(2, min(NX - 3, int((source_x_m + DOMAIN_SPAN_M * 0.5) / DX)))
-        src_iz = max(2, min(NZ - 3, int((source_z_m + DOMAIN_SPAN_M * 0.5) / DZ)))
-        src_iy = max(1, min(NY - 3, int(115.0 / DY)))
+        # Map emission source (flare tip or cryogenic release elevation) to grid indices
+        src_ix = max(2, min(NX - 3, int((source_x_m + span_m * 0.5) / dx)))
+        src_iz = max(2, min(NZ - 3, int((source_z_m + span_m * 0.5) / dz)))
+        src_iy = max(1, min(NY - 3, int(max(10.0, source_elev_m) / dy)))
 
         # Convert emission rate (MSCFH) to normalized ppm/s source term in cell
         src_rate = max(0.0, emission_rate_mscfh) * 0.085
 
         # Compute CFL-safe timestep
         inv_cfl = (
-            abs(ux) / DX
-            + abs(uy) / DY
-            + abs(uz) / DZ
-            + 2.0 * kh / (DX * DX)
-            + 2.0 * kh / (DZ * DZ)
-            + 2.0 * kz / (DY * DY)
+            abs(ux) / dx
+            + abs(uy) / dy
+            + abs(uz) / dz
+            + 2.0 * kh / (dx * dx)
+            + 2.0 * kh / (dz * dz)
+            + 2.0 * kz / (dy * dy)
         )
         dt_max = 0.45 / max(1e-5, inv_cfl)
         eff_dt = max(2.0, min(180.0, sim_dt_s if sim_dt_s > 0.0 else 4.0))
@@ -162,9 +175,9 @@ class WarpPlumeSolver:
                     float(uz),
                     float(kh),
                     float(kz),
-                    float(DX),
-                    float(DY),
-                    float(DZ),
+                    float(dx),
+                    float(dy),
+                    float(dz),
                     float(dt_sub),
                     int(src_ix),
                     int(src_iy),
@@ -195,17 +208,17 @@ class WarpPlumeSolver:
 
         for ix, iy, iz in coords:
             val = float(grid[ix, iy, iz])
-            xm = (ix + 0.5) * DX - DOMAIN_SPAN_M * 0.5
-            ym = (iy + 0.5) * DY
-            zm = (iz + 0.5) * DZ - DOMAIN_SPAN_M * 0.5
+            xm = (ix + 0.5) * dx - span_m * 0.5
+            ym = (iy + 0.5) * dy
+            zm = (iz + 0.5) * dz - span_m * 0.5
             dist = math.hypot(xm - source_x_m, zm - source_z_m)
             if dist > max_dist_m:
                 max_dist_m = dist
             voxels.append(
                 {
-                    "sx": round(xm / METERS_PER_SCENE_UNIT, 2),
-                    "sy": round(ym / METERS_PER_SCENE_UNIT, 2),
-                    "sz": round(zm / METERS_PER_SCENE_UNIT, 2),
+                    "sx": round(xm / mpu, 2),
+                    "sy": round(ym / mpu, 2),
+                    "sz": round(zm / mpu, 2),
                     "ppm": round(val, 2),
                 }
             )
@@ -214,6 +227,8 @@ class WarpPlumeSolver:
             "available": True,
             "solver": f"NVIDIA Warp {self.warp_version} 3D Advection-Diffusion PDE",
             "device": self.device,
+            "buoyancy_mode": buoyancy_mode,
+            "domain_span_m": span_m,
             "grid_dims": [NX, NY, NZ],
             "kernel_us": self.last_kernel_us,
             "substeps": n_steps,

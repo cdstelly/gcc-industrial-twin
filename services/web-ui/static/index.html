@@ -12,7 +12,9 @@
   <header class="topbar" id="topbar">
     <div class="brand">
       <span class="badge-ind">INDUSTRIAL</span>
-      <span class="brand-title">Motiva Port Arthur</span>
+      <select id="site-selector" class="site-select" title="Switch active industrial facility">
+        <option value="motiva_port_arthur">Motiva Port Arthur</option>
+      </select>
       <span id="solver-badges" class="solver-pill" title="Active industrial physics solvers">5 Solvers</span>
     </div>
 
@@ -67,40 +69,14 @@
 
   <aside class="panel panel-left">
     <section class="card">
-      <h3>Process Controls (pandapipes + thermo EOS)</h3>
-      <label class="slider-row">
-        <span>Crude Receipt Supply</span>
-        <strong id="lbl-receipt">656,400 BPCD</strong>
-        <input id="sl-receipt" type="range" min="200000" max="750000" step="5000" value="656400" />
-      </label>
-      <label class="slider-row">
-        <span>Refinery Crude Charge</span>
-        <strong id="lbl-charge">656,400 BPCD</strong>
-        <input id="sl-charge" type="range" min="200000" max="720000" step="5000" value="656400" />
-      </label>
-      <label class="slider-row">
-        <span>PAD-1 Export Nomination</span>
-        <strong id="lbl-export">590,000 BPCD</strong>
-        <input id="sl-export" type="range" min="150000" max="700000" step="5000" value="590000" />
-      </label>
-      <label class="slider-row">
-        <span>Crude API Gravity (PRMIX EOS)</span>
-        <strong id="lbl-api">31.5 °API</strong>
-        <input id="sl-api" type="range" min="20" max="41" step="0.5" value="31.5" />
-      </label>
+      <h3 id="controls-title">Process Controls (pandapipes + thermo EOS)</h3>
+      <div id="process-controls-list"></div>
       <div id="eos-summary" class="mini-grid"></div>
     </section>
 
     <section class="card">
-      <h3>Turnaround / Outage Valves (pandapipes)</h3>
-      <div class="outage-grid" id="outage-buttons">
-        <button data-unit="VPS-5">VPS-5 (325k)</button>
-        <button data-unit="VPS-4">VPS-4 (211k)</button>
-        <button data-unit="DCU-2">DCU-2 (95k)</button>
-        <button data-unit="FCCU-3">FCCU-3 (90k)</button>
-        <button data-unit="HCU-2">HCU-2 (62k)</button>
-        <button data-unit="PAD-1">PAD-1 Export</button>
-      </div>
+      <h3 id="outage-title">Turnaround / Outage Valves (pandapipes)</h3>
+      <div class="outage-grid" id="outage-buttons"></div>
       <button id="btn-clear-outages" class="btn-subtle full-w">Restore All Units Online</button>
     </section>
 
@@ -134,10 +110,10 @@
     </div>
 
     <section class="card" data-rtab="overview">
-      <h3>182 OSM Tanks · Zone Ullage</h3>
+      <h3 id="tanks-title">Storage Tanks · Zone Ullage</h3>
       <table class="data-table">
         <thead>
-          <tr><th>Zone</th><th>Fill</th><th>Net BPCD</th><th>Horizon</th></tr>
+          <tr><th>Zone</th><th>Fill</th><th id="zone-flow-col">Net BPCD</th><th>Horizon</th></tr>
         </thead>
         <tbody id="zone-tbody"></tbody>
       </table>
@@ -146,22 +122,18 @@
     <section class="card" data-rtab="overview hydraulics">
       <div class="card-head-row">
         <h3>Live Trends</h3>
-        <div class="trend-legend">
-          <span class="leg-chip leg-crude">Crude%</span>
-          <span class="leg-chip leg-export">Export%</span>
-          <span class="leg-chip leg-skin">Skin°F</span>
-        </div>
+        <div class="trend-legend" id="trend-legend"></div>
       </div>
       <canvas id="trend-canvas" width="310" height="92"></canvas>
     </section>
 
     <section class="card" data-rtab="overview hydraulics">
-      <h3>FMPy FMU · Steam · Warp Plume</h3>
+      <h3 id="physics-title">FMPy FMU · Steam · Warp Plume</h3>
       <div id="physics-cards" class="mini-grid"></div>
     </section>
 
     <section class="card" data-rtab="hydraulics" style="display:none;">
-      <h3>pandapipes Trunks (Darcy-Weisbach)</h3>
+      <h3 id="pipes-title">pandapipes Trunks (Darcy-Weisbach)</h3>
       <table class="data-table">
         <thead>
           <tr><th>Trunk</th><th>ΔP bar</th><th>ṁ kg/s</th><th>v m/s</th></tr>
@@ -177,14 +149,7 @@
 
     <section class="card" data-rtab="cyber" style="display:none;">
       <h3>🛡 OT Cyber-Physical Attack Lab</h3>
-      <div class="drill-grid" id="cyber-drill-buttons">
-        <button data-scenario="modbus_vps5_trip" title="Send real Modbus FC 0x05 coil write over :5025 to trip VPS-5 (MITRE T0855)">⚡ Modbus Trip</button>
-        <button data-scenario="tank_fdi_spoof" title="Freeze Modbus HR40009 / OPC-UA tank level while real tanks fill (MITRE T0856)">🎭 Tank FDI Spoof</button>
-        <button data-scenario="heater_coking_ramp" title="Inject radiant-tube fouling into native C VPS-5 FMU >825°F (MITRE T0836)">🔥 Heater Coking</button>
-        <button data-scenario="hurricane_flare_plume" title="Shift squall wind + spike relief flare across H2S fence sniffer (MITRE T0831)">🌀 Squall + Flare</button>
-        <button data-scenario="k101_surge_attack" title="Pin FV-301 anti-surge valve closed & throttle K-101 discharge into violent surge (MITRE T0831)">💥 K-101 Surge</button>
-        <button data-scenario="psv_overpressure" title="Close PV-102 & overfire FV-105 to lift PSV-101 straight into FL-MAIN (MITRE T0836)">🚨 PSV-101 Lift</button>
-      </div>
+      <div class="drill-grid" id="cyber-drill-buttons"></div>
       <div class="drill-actions">
         <button id="btn-cyber-triage" class="btn-accent nowrap">🤖 Triage with Copilot</button>
         <button id="btn-cyber-contain" class="btn-subtle nowrap">✅ Contain & Restore</button>
@@ -281,16 +246,11 @@
       </div>
     </div>
     <div id="chat-messages" class="chat-messages">
-      <div class="msg msg-bot"><div class="msg-md"><p class="md-p"><strong>Agentic Plant Copilot</strong> wired to 10 live solver tools. Ask about any tank, unit, <code>pandapipes</code> ΔP, OT audit, open any camera, or run a live <strong>what-if simulation</strong>.</p></div></div>
+      <div class="msg msg-bot"><div class="msg-md"><p class="md-p"><strong>Agentic Plant Copilot</strong> wired to 14 live solver tools. Ask about any tank, unit, <code>pandapipes</code> ΔP, Tier-2 equipment skid, OT audit, open any camera, or run a live <strong>what-if simulation</strong>.</p></div></div>
     </div>
-    <div class="chat-chips">
-      <button data-q="Give me a markdown table of the 5 tank zones with Fill %, Net BPCD, and Horizon.">Ullage Table</button>
-      <button data-q="Inspect tank 42 and compare its zone fill against the crude trunk header ΔP.">Tank #42</button>
-      <button data-q="Run a 12-hour what-if setting VPS-5 offline and summarize the tank ullage and heater cooldown impact in a markdown table.">12h VPS-5 What-If</button>
-      <button data-q="Open the flare IR camera and summarize the current Warp plume.">Flare Cam</button>
-    </div>
+    <div class="chat-chips" id="chat-chips"></div>
     <form id="chat-form" class="chat-form">
-      <input id="chat-input" type="text" placeholder="Ask about tanks, VPS-5, pipes, cameras…" autocomplete="off" />
+      <input id="chat-input" type="text" placeholder="Ask about tanks, units, pipes, cameras…" autocomplete="off" />
       <button id="chat-send-btn" type="submit" class="btn-accent nowrap">Send</button>
     </form>
   </div>

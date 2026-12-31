@@ -32,7 +32,18 @@ OPCUA_PORT = int(os.getenv("OPCUA_PORT", "4840"))
 MODBUS_PORT = int(os.getenv("MODBUS_PORT", "5025"))
 HTTP_PORT = int(os.getenv("HTTP_PORT", "8095"))
 
-COIL_UNIT_MAP = ["VPS-5", "VPS-4", "DCU-2", "FCCU-3", "HCU-2", "PAD-1"]
+COIL_UNIT_MAP: List[str] = ["VPS-5", "VPS-4", "DCU-2", "FCCU-3", "HCU-2", "PAD-1"]
+ACTIVE_OT_MANIFEST: Dict[str, Any] = {
+    "site_id": "motiva_port_arthur",
+    "coil_unit_map": list(COIL_UNIT_MAP),
+    "primary_fdi_tag": "CrudeZoneFillPct",
+    "primary_fdi_cue_feed": "CAM-CRUDE-WALK",
+    "primary_trip_cue_map": {"VPS-5": "CAM-VPS5-HEATER", "default": "CAM-PAD1-RACK"},
+    "primary_rate_control": "crude_charge_bpcd",
+    "primary_quality_control": "crude_api",
+    "primary_unit_id": "VPS-5",
+    "secondary_unit_id": "PAD-1",
+}
 write_queue: asyncio.Queue = asyncio.Queue()
 audit_log: Deque[Dict[str, Any]] = deque(maxlen=100)
 
@@ -214,14 +225,16 @@ async def dispatch_ot_writes():
                         controls_patch["set_unit_offline"] = unit_map
                         detail = f"Modbus Coil write -> {unit_map}"
                 elif kind == "hr":
+                    rate_key = str(ACTIVE_OT_MANIFEST.get("primary_rate_control") or "crude_charge_bpcd")
+                    qual_key = str(ACTIVE_OT_MANIFEST.get("primary_quality_control") or "crude_api")
                     for off, raw in enumerate(ev["values"]):
                         idx = base + off
-                        if idx == 100:  # HR40101 -> Crude Charge (100 BPCD units)
-                            controls_patch["crude_charge_bpcd"] = float(raw) * 100.0
-                            detail = f"Modbus HR40101 -> crude_charge_bpcd={raw * 100.0}"
-                        elif idx == 101:  # HR40102 -> Crude API * 10
-                            controls_patch["crude_api"] = float(raw) / 10.0
-                            detail = f"Modbus HR40102 -> crude_api={raw / 10.0}"
+                        if idx == 100:  # HR40101 -> Primary rate (100 units)
+                            controls_patch[rate_key] = float(raw) * 100.0
+                            detail = f"Modbus HR40101 -> {rate_key}={raw * 100.0}"
+                        elif idx == 101:  # HR40102 -> Primary quality * 10
+                            controls_patch[qual_key] = float(raw) / 10.0
+                            detail = f"Modbus HR40102 -> {qual_key}={raw / 10.0}"
                         elif idx == 102:  # HR40103 -> SimSpeed
                             clock_patch["sim_speed"] = float(raw)
                             detail = f"Modbus HR40103 -> sim_speed={raw}"
@@ -317,14 +330,18 @@ async def run_gateway():
 
                     opc_ctrl: Dict[str, Any] = {}
                     opc_clk: Dict[str, Any] = {}
+                    rate_key = str(ACTIVE_OT_MANIFEST.get("primary_rate_control") or "crude_charge_bpcd")
+                    qual_key = str(ACTIVE_OT_MANIFEST.get("primary_quality_control") or "crude_api")
+                    u1_id = str(ACTIVE_OT_MANIFEST.get("primary_unit_id") or "VPS-5")
+                    u2_id = str(ACTIVE_OT_MANIFEST.get("secondary_unit_id") or "PAD-1")
                     if abs(cur_charge - last_cmd_vals["Cmd_CrudeChargeBPCD"]) > 10.0:
-                        opc_ctrl["crude_charge_bpcd"] = cur_charge
+                        opc_ctrl[rate_key] = cur_charge
                     if abs(cur_api - last_cmd_vals["Cmd_CrudeAPI"]) > 0.05:
-                        opc_ctrl["crude_api"] = cur_api
+                        opc_ctrl[qual_key] = cur_api
                     if cur_vps5 != last_cmd_vals["Cmd_VPS5_Online"]:
-                        opc_ctrl.setdefault("set_unit_offline", {})["VPS-5"] = not cur_vps5
+                        opc_ctrl.setdefault("set_unit_offline", {})[u1_id] = not cur_vps5
                     if cur_pad1 != last_cmd_vals["Cmd_PAD1_Online"]:
-                        opc_ctrl.setdefault("set_unit_offline", {})["PAD-1"] = not cur_pad1
+                        opc_ctrl.setdefault("set_unit_offline", {})[u2_id] = not cur_pad1
                     if abs(cur_spd - last_cmd_vals["Cmd_SimSpeed"]) > 0.05:
                         opc_clk["sim_speed"] = cur_spd
 
@@ -343,6 +360,14 @@ async def run_gateway():
                     r = await client.get(f"{COSIM_URL}/api/sim/state")
                     if r.status_code == 200:
                         st = r.json()
+                        manifest = st.get("ot_manifest") or {}
+                        if manifest:
+                            ACTIVE_OT_MANIFEST.update(manifest)
+                            if manifest.get("coil_unit_map"):
+                                COIL_UNIT_MAP[:] = list(manifest["coil_unit_map"])
+                                gateway_status["modbus_coils"] = {f"COIL_{i+1:05d}": u for i, u in enumerate(COIL_UNIT_MAP)}
+                            gateway_status["active_site_id"] = manifest.get("site_id", "motiva_port_arthur")
+
                         clk = st.get("clock") or {}
                         util = st.get("utilities") or {}
                         zb = st.get("zone_balances") or {}
@@ -350,21 +375,22 @@ async def run_gateway():
                         plume = st.get("plume") or {}
                         off_set = set(st.get("offline_units") or [])
 
+                        manifest_regs = manifest.get("registers") or {}
                         vals = {
-                            "SimTimeSec": float(clk.get("sim_time_s", 0.0)),
-                            "SimSpeed": float(clk.get("sim_speed", 0.0)),
-                            "CrudeChargeBPCD": float(util.get("crude_charge_bpcd", 0.0)),
-                            "CrudeAPI": float(util.get("crude_api", 31.5)),
-                            "CrudeRhoKgM3": float(util.get("crude_rho_kg_m3", 868.0)),
-                            "CogenMW": float(util.get("cogen_mw", 0.0)),
-                            "SteamEnthalpyKJkg": float(util.get("steam_enthalpy_kj_kg", 3300.0)),
-                            "FlareMSCFH": float(util.get("flare_mscfh", 0.0)),
-                            "CrudeZoneFillPct": float((zb.get("crude") or {}).get("fill_pct", 58.0)),
-                            "ExportZoneFillPct": float((zb.get("export") or {}).get("fill_pct", 58.0)),
-                            "VPS5CoilOutF": float(heater.get("coil_out_f", 684.0)),
-                            "VPS5TubeSkinF": float(heater.get("tube_skin_f", 745.0)),
-                            "PlumeMaxPPM": float(plume.get("max_conc_ppm", 0.0)),
-                            "MassClosureErrPct": float(util.get("mass_closure_err_pct", 0.0)),
+                            "SimTimeSec": float(manifest_regs.get("SimTimeSec", clk.get("sim_time_s", 0.0))),
+                            "SimSpeed": float(manifest_regs.get("SimSpeed", clk.get("sim_speed", 0.0))),
+                            "CrudeChargeBPCD": float(manifest_regs.get("CrudeChargeBPCD", util.get("crude_charge_bpcd", 0.0))),
+                            "CrudeAPI": float(manifest_regs.get("CrudeAPI", util.get("crude_api", 31.5))),
+                            "CrudeRhoKgM3": float(manifest_regs.get("CrudeRhoKgM3", util.get("crude_rho_kg_m3", 868.0))),
+                            "CogenMW": float(manifest_regs.get("CogenMW", util.get("cogen_mw", 0.0))),
+                            "SteamEnthalpyKJkg": float(manifest_regs.get("SteamEnthalpyKJkg", util.get("steam_enthalpy_kj_kg", 3300.0))),
+                            "FlareMSCFH": float(manifest_regs.get("FlareMSCFH", util.get("flare_mscfh", 0.0))),
+                            "CrudeZoneFillPct": float(manifest_regs.get("CrudeZoneFillPct", (zb.get("crude") or {}).get("fill_pct", 58.0))),
+                            "ExportZoneFillPct": float(manifest_regs.get("ExportZoneFillPct", (zb.get("export") or {}).get("fill_pct", 58.0))),
+                            "VPS5CoilOutF": float(manifest_regs.get("VPS5CoilOutF", heater.get("coil_out_f", 684.0))),
+                            "VPS5TubeSkinF": float(manifest_regs.get("VPS5TubeSkinF", heater.get("tube_skin_f", 745.0))),
+                            "PlumeMaxPPM": float(manifest_regs.get("PlumeMaxPPM", plume.get("max_conc_ppm", 0.0))),
+                            "MassClosureErrPct": float(manifest_regs.get("MassClosureErrPct", util.get("mass_closure_err_pct", 0.0))),
                         }
 
                         # Apply active FDI sensor spoofing ONLY to OT-broadcasted registers (OPC-UA + Modbus),
@@ -389,8 +415,8 @@ async def run_gateway():
                         if not opc_ctrl and not opc_clk:
                             last_cmd_vals["Cmd_CrudeChargeBPCD"] = vals["CrudeChargeBPCD"]
                             last_cmd_vals["Cmd_CrudeAPI"] = vals["CrudeAPI"]
-                            last_cmd_vals["Cmd_VPS5_Online"] = "VPS-5" not in off_set
-                            last_cmd_vals["Cmd_PAD1_Online"] = "PAD-1" not in off_set
+                            last_cmd_vals["Cmd_VPS5_Online"] = u1_id not in off_set
+                            last_cmd_vals["Cmd_PAD1_Online"] = u2_id not in off_set
                             last_cmd_vals["Cmd_SimSpeed"] = vals["SimSpeed"]
                             for ck, cv in last_cmd_vals.items():
                                 await cmd_nodes[ck].write_value(cv)
@@ -430,8 +456,11 @@ async def run_gateway():
                             ],
                         )
 
-                        # Independent Cyber-Physical Residual IDS Evaluation
+                        # Independent Cyber-Physical Residual IDS Evaluation:
+                        # 1) Universal OT protocol-layer rules (FDI residual + unauthorized OT write)
+                        # 2) Site-specific physics & equipment skid alerts supplied by the active SitePack
                         alerts: List[Dict[str, Any]] = []
+                        fdi_cue = str(ACTIVE_OT_MANIFEST.get("primary_fdi_cue_feed") or "CAM-CRUDE-WALK")
                         if reported_vs_physics and reported_vs_physics["residual_delta"] >= 1.2:
                             alerts.append(
                                 {
@@ -445,12 +474,11 @@ async def run_gateway():
                                         f"{reported_vs_physics['physics_actual']}% "
                                         f"(Δ {reported_vs_physics['residual_delta']}%)."
                                     ),
-                                    "cue_feed": "CAM-CRUDE-WALK",
-                                    "recommended_action": "Isolate compromised PLC gateway, verify tank radar gauges visually via CAM-CRUDE-WALK, and restore nominal crude balance.",
+                                    "cue_feed": fdi_cue,
+                                    "recommended_action": f"Isolate compromised PLC gateway, verify tank radar gauges visually via {fdi_cue}, and restore nominal balance.",
                                 }
                             )
 
-                        # Check if a critical unit is currently offline after an external OT write
                         recent_ot_trips = [
                             e for e in list(audit_log)[-15:]
                             if e.get("protocol") in ("modbus", "opcua")
@@ -458,140 +486,24 @@ async def run_gateway():
                         ]
                         if off_set and recent_ot_trips:
                             last_trip = recent_ot_trips[-1]
+                            cue_map = ACTIVE_OT_MANIFEST.get("primary_trip_cue_map") or {}
+                            trip_cue = next((cue_map[u] for u in off_set if u in cue_map), cue_map.get("default", "CAM-PAD1-RACK"))
                             alerts.append(
                                 {
                                     "id": "IDS-OT-WRITE-002",
                                     "severity": "HIGH",
                                     "mitre_ics": "T0855",
                                     "title": f"Unauthorized {last_trip['protocol'].upper()} Unit Trip ({', '.join(sorted(off_set))})",
-                                    "detail": f"{last_trip['detail']}; North Crude net flow {(zb.get('crude') or {}).get('net_flow_bpcd', 0):+,.0f} BPCD.",
-                                    "cue_feed": "CAM-VPS5-HEATER" if "VPS-5" in off_set else "CAM-PAD1-RACK",
-                                    "recommended_action": "Verify MOC authorization for OT write, inspect VPS-5 firebox FLIR cam, and restore unit coil if unauthorized.",
+                                    "detail": f"{last_trip['detail']}; active offline units: {', '.join(sorted(off_set))}.",
+                                    "cue_feed": trip_cue,
+                                    "recommended_action": f"Verify MOC authorization for OT write, inspect {trip_cue}, and restore unit coil if unauthorized.",
                                 }
                             )
 
-                        if vals["VPS5TubeSkinF"] >= 815.0 or bool(heater.get("coking_alarm")):
-                            alerts.append(
-                                {
-                                    "id": "IDS-COKE-003",
-                                    "severity": "HIGH",
-                                    "mitre_ics": "T0836",
-                                    "title": f"VPS-5 Heater Tube-Skin Coking Risk ({vals['VPS5TubeSkinF']:.1f}°F)",
-                                    "detail": (
-                                        f"Native FMU tube skin exceeded 815°F coking threshold "
-                                        f"(duty {heater.get('duty_mw', 0)} MW, fouling {(st.get('calibration') or {}).get('hx_fouling_factor', 0)})."
-                                    ),
-                                    "cue_feed": "CAM-VPS5-HEATER",
-                                    "recommended_action": "Inspect CAM-VPS5-HEATER thermogram, derate crude charge, and run Warp wp.Tape fouling recalibration.",
-                                }
-                            )
-
-                        fence_feed = next((f for f in (st.get("sensor_feeds") or {}).get("feeds", []) if f.get("id") == "SNS-H2S-FENCE"), None)
-                        fence_h2s = float(((fence_feed or {}).get("telemetry") or {}).get("h2s_ppm", 0.0))
-                        if fence_h2s >= 10.0 or vals["PlumeMaxPPM"] >= 45.0:
-                            alerts.append(
-                                {
-                                    "id": "IDS-PLUME-004",
-                                    "severity": "HIGH",
-                                    "mitre_ics": "T0831",
-                                    "title": f"Hazardous Relief Plume / Fence-Line H₂S ({fence_h2s:.1f} ppm)",
-                                    "detail": f"FL-MAIN flaring {vals['FlareMSCFH']:.0f} MSCFH; Warp 1.20 plume peak {vals['PlumeMaxPPM']:.1f} ppm ({plume.get('plume_extent_m', 0)}m).",
-                                    "cue_feed": "CAM-FLARE-IR",
-                                    "recommended_action": "Verify CAM-FLARE-IR and downwind fence-line H₂S sniffer; engage flare gas recovery and shelter downwind crews.",
-                                }
-                            )
-
-                        crude_hh = (zb.get("crude") or {}).get("hours_to_hh_90")
-                        if vals["CrudeZoneFillPct"] >= 85.0 or (crude_hh is not None and float(crude_hh) <= 48.0):
-                            alerts.append(
-                                {
-                                    "id": "IDS-ULLAGE-005",
-                                    "severity": "WARN",
-                                    "mitre_ics": "T0826",
-                                    "title": f"North Crude High-High Ullage Approach ({vals['CrudeZoneFillPct']:.1f}%)",
-                                    "detail": f"Estimated {crude_hh}h until 90% HH alarm at current net accumulation.",
-                                    "cue_feed": "CAM-CRUDE-WALK",
-                                    "recommended_action": "Trim crude receipt nomination or restore downstream CDU capacity.",
-                                }
-                            )
-
-                        # Tier-2 VPS-5 Equipment Skid Alerts (Compressor Surge & PSV Relief Lift)
-                        skid_sum = (st.get("vps5_skid") or {}).get("summary") or {}
-                        skid_eq = (st.get("vps5_skid") or {}).get("equipment_by_tag") or {}
-                        if skid_sum.get("k101_in_surge"):
-                            k101_m = (skid_eq.get("K-101") or {}).get("metrics") or {}
-                            alerts.append(
-                                {
-                                    "id": "IDS-SURGE-006",
-                                    "severity": "CRITICAL",
-                                    "mitre_ics": "T0831",
-                                    "title": f"VPS-5 K-101 Wet Gas Compressor IN SURGE ({skid_sum.get('k101_surge_margin_pct')}%)",
-                                    "detail": (
-                                        f"Anti-surge recycle valve FV-301 pinned closed; K-101 vibration spiked to "
-                                        f"{k101_m.get('vibration_rms_mm_s', 0)} mm/s RMS at discharge {k101_m.get('discharge_f', 0)}°F."
-                                    ),
-                                    "cue_feed": "CAM-VPS5-HEATER",
-                                    "recommended_action": "Immediately return FV-301 anti-surge valve to AUTO (100% open) and open K-101 discharge throttle.",
-                                }
-                            )
-                        if skid_sum.get("psv_lifted"):
-                            c101_m = (skid_eq.get("C-101") or {}).get("metrics") or {}
-                            alerts.append(
-                                {
-                                    "id": "IDS-PSV-007",
-                                    "severity": "CRITICAL",
-                                    "mitre_ics": "T0836",
-                                    "title": f"VPS-5 PSV-101 Lifted ({skid_sum.get('psv_relief_mscfh')} MSCFH -> FL-MAIN)",
-                                    "detail": (
-                                        f"C-101 tower overhead reached {c101_m.get('overhead_press_bar', 0)} bar (>3.40 bar set pressure); "
-                                        f"relief gas dumping directly into FL-MAIN flare plume."
-                                    ),
-                                    "cue_feed": "CAM-FLARE-IR",
-                                    "recommended_action": "Open overhead pressure control valve PV-102, return fuel valve FV-105 to AUTO, and verify CAM-FLARE-IR.",
-                                }
-                            )
-
-                        # Additional Tier-2 Skids (FCCU-3, DCU-2, HCU-2) Physics-Residual IDS Alerts
-                        all_skids = st.get("unit_skids") or {}
-                        fcc_sum = (all_skids.get("FCCU-3") or {}).get("summary") or {}
-                        if fcc_sum.get("afterburn_alarm"):
-                            alerts.append(
-                                {
-                                    "id": "IDS-FCC-008",
-                                    "severity": "CRITICAL",
-                                    "mitre_ics": "T0836",
-                                    "title": f"FCCU-3 REG-301 Regenerator Afterburn ({fcc_sum.get('regen_temp_f')}°F)",
-                                    "detail": "Excess main air blower flow / low catalyst slide valve opening drove regenerator bed past 1,375°F metallurgy limit.",
-                                    "cue_feed": "CAM-FLARE-IR",
-                                    "recommended_action": "Reduce K-301 Main Air Blower flow and open SV-301 catalyst slide valve to restore heat balance.",
-                                }
-                            )
-                        hcu_sum = (all_skids.get("HCU-2") or {}).get("summary") or {}
-                        if hcu_sum.get("rx_runaway"):
-                            alerts.append(
-                                {
-                                    "id": "IDS-HCU-009",
-                                    "severity": "CRITICAL",
-                                    "mitre_ics": "T0831",
-                                    "title": f"HCU-2 R-401 Exothermic Reactor Runaway ({hcu_sum.get('rx_temp_f')}°F @ {hcu_sum.get('rx_press_bar')} bar)",
-                                    "detail": "H2 quench valve TV-401 pinned closed while high-pressure hydrocracking continues; bed temperature exceeded 825°F runaway threshold.",
-                                    "cue_feed": "CAM-FLARE-IR",
-                                    "recommended_action": "Immediately open TV-401 H2 quench (AUTO) or actuate SIS BDV-401 emergency depressurizing blowdown to FL-MAIN.",
-                                }
-                            )
-                        dcu_sum = (all_skids.get("DCU-2") or {}).get("summary") or {}
-                        if dcu_sum.get("foamover_alarm"):
-                            alerts.append(
-                                {
-                                    "id": "IDS-DCU-010",
-                                    "severity": "HIGH",
-                                    "mitre_ics": "T0836",
-                                    "title": f"DCU-2 Coke Drum Foamover Risk ({dcu_sum.get('drum_bar')} bar)",
-                                    "detail": "Antifoam disabled or drum overhead valve PV-202 throttled, risking heavy coke-foam carryover into combination tower C-201.",
-                                    "cue_feed": "CAM-FLARE-IR",
-                                    "recommended_action": "Restore antifoam injection, open PV-202 overhead valve, and reduce H-201 coker heater fuel gas.",
-                                }
-                            )
+                        # Merge site-specific physics & Tier-2 skid IDS alerts from active SitePack
+                        for sa in (st.get("site_ids_alerts") or []):
+                            if isinstance(sa, dict):
+                                alerts.append(sa)
 
                         sev_rank = {"CRITICAL": 3, "HIGH": 2, "WARN": 1, "OK": 0}
                         alerts.sort(key=lambda a: sev_rank.get(a.get("severity", "OK"), 0), reverse=True)

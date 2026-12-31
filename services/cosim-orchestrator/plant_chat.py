@@ -342,6 +342,7 @@ async def _try_lmstudio_agentic(
     tool_executor: ToolExecutor,
     history: Optional[List[Dict[str, str]]] = None,
     preferred_model: Optional[str] = None,
+    site_context: Optional[Dict[str, Any]] = None,
 ) -> Optional[Tuple[str, str, str, List[Dict[str, Any]], List[Dict[str, Any]]]]:
     """
     Runs a native OpenAI tool-calling loop against LM Studio.
@@ -357,20 +358,27 @@ async def _try_lmstudio_agentic(
         else status["loaded_model"]
     )
 
+    sc = site_context or {}
+    site_name = sc.get("site_name") or "Gulf Coast Cyber Industrial Facility"
+    fac_type = sc.get("facility_type") or "Industrial Facility"
+    skid_ids = ", ".join(sc.get("skid_ids") or []) or "none"
+    zone_ids = ", ".join(sc.get("zone_ids") or []) or "storage"
+    feed_ids = ", ".join(sc.get("feed_ids") or []) or "cameras"
+
     messages: List[Dict[str, Any]] = [
         {
             "role": "system",
             "content": (
-                "You are the Gulf Coast Cyber Industrial Digital Twin Agentic Operations Copilot "
-                "for Motiva Port Arthur Refinery (656,400 BPCD). You have live tools connected directly "
-                "to the real physics solvers (pandapipes hydraulics, 5-stage Peng-Robinson PRMIX VLE, "
-                "CoolProp IAPWS-95 steam, native FMPy VPS5HeaterCDU FMU, NVIDIA Warp 1.20 3D flare plume, "
-                "bi-directional OPC-UA/Modbus audit, 182 OSM storage tanks, and 6 spatial camera/FLIR feeds).\n"
+                f"You are the Gulf Coast Cyber Industrial Digital Twin Agentic Operations Copilot "
+                f"for **{site_name}** ({fac_type}). You have live tools connected directly "
+                f"to the real physics solvers (pandapipes hydraulics, thermo/CoolProp EOS, FMPy FMUs, "
+                f"Tier-2 equipment skids [{skid_ids}], tank zones [{zone_ids}], NVIDIA Warp 1.20 3D plume, "
+                f"bi-directional OPC-UA/Modbus audit & Physics-Residual IDS, and spatial feeds [{feed_ids}]).\n"
                 "Rules:\n"
                 "- ALWAYS call the appropriate live tool(s) before answering numeric/status questions — never guess numbers. When multiple tools are needed, call them together in ONE parallel turn.\n"
                 "- Call `open_camera_view` ONLY when the operator explicitly asks to open/show a camera or live feed.\n"
                 "- Call `run_whatif_simulation` when the operator asks to run a what-if, trip/restore a unit, or advance SimClock.\n"
-                "- Format answers cleanly in GitHub-Flavored Markdown (tables, bold metrics, short bullets). Use plain Unicode symbols (Δ, °F, µs) instead of LaTeX $...$ notation."
+                "- Format answers cleanly in GitHub-Flavored Markdown (tables, bold metrics, short bullets). Use plain Unicode symbols (Δ, °F, °C, µs) instead of LaTeX $...$ notation."
             ),
         }
     ]
@@ -694,11 +702,19 @@ async def answer_plant_question(
     if use_llm:
         # 1. Preferred: Agentic native LM Studio tool-calling loop
         if tool_executor is not None:
+            site_ctx = {
+                "site_name": state.get("site_name") or profile.get("site_name") or "Industrial Facility",
+                "facility_type": state.get("facility_type") or "Industrial Facility",
+                "skid_ids": sorted((state.get("unit_skids") or {}).keys()),
+                "zone_ids": list((state.get("zone_balances") or {}).keys()),
+                "feed_ids": [f["id"] for f in (feeds_bundle.get("feeds") or [])],
+            }
             agent_res = await _try_lmstudio_agentic(
                 question,
                 tool_executor=tool_executor,
                 history=history,
                 preferred_model=preferred_model,
+                site_context=site_ctx,
             )
             if agent_res:
                 txt, engine, model_id, actions, tool_trace = agent_res
