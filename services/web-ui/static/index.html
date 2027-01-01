@@ -4,17 +4,19 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Gulf Coast Cyber — Industrial Co-Sim Digital Twin</title>
-  <link rel="stylesheet" href="/styles.css?v=1.2" />
+  <link rel="stylesheet" href="/styles.css?v=1.5" />
 </head>
 <body>
   <div id="canvas-3d"></div>
+  <div id="unit-labels-layer" class="unit-labels-layer" aria-hidden="true"></div>
+  <div id="canvas-hud-chip" class="canvas-hud-chip"></div>
 
   <!-- Cloud Run Cold-Start Hydration Overlay (dismissed on first telemetry frame) -->
   <div id="boot-overlay" class="boot-overlay">
     <div class="boot-card">
       <div class="boot-pulse"></div>
       <div class="boot-title">Waking Industrial Physics Solvers…</div>
-      <div class="boot-sub">NVIDIA Warp 1.20 · pandapipes · CoolProp · 3 Native C FMUs · 5 Gulf Coast Facilities</div>
+      <div class="boot-sub">NVIDIA Warp 1.20 · pandapipes · CoolProp · 3 Native C FMUs · 7 Gulf Coast Facilities</div>
     </div>
   </div>
   <div id="drawer-backdrop" class="drawer-backdrop" style="display:none;"></div>
@@ -29,42 +31,49 @@
       <span id="solver-badges" class="solver-pill" title="Active industrial physics solvers">5 Solvers</span>
     </div>
 
-    <div class="clock-bar">
-      <span class="clock-readout" id="sim-clock-readout" title="Simulated elapsed time & timescale">0.00h · 60x</span>
-      <div class="speed-group" id="speed-buttons">
-        <button data-speed="0" title="Pause simulation">⏸</button>
-        <button data-speed="1">1x</button>
-        <button data-speed="10">10x</button>
-        <button data-speed="60" class="active">60x</button>
-        <button data-speed="600">600x</button>
-        <button data-speed="1440">1440x</button>
-        <button data-speed="3600">3600x</button>
-      </div>
-      <select id="speed-select" class="speed-select" aria-label="Simulation speed">
-        <option value="0">⏸ Pause</option>
-        <option value="1">1x</option>
-        <option value="10">10x</option>
-        <option value="60" selected>60x</option>
-        <option value="600">600x</option>
-        <option value="1440">1440x</option>
-        <option value="3600">3600x</option>
-      </select>
-      <button id="btn-step-1h" class="btn-subtle nowrap" title="Advance exactly 1 simulated hour">+1h</button>
-      <button id="btn-reset" class="btn-subtle nowrap" title="Reset clock & inventories">↺</button>
-    </div>
-
     <div class="top-actions">
-      <button id="btn-toggle-tour" class="btn-tour nowrap" title="Launch 7-Chapter Guided Executive Demo Tour across all 5 Gulf Coast facilities">🎬 Tour</button>
+      <button id="btn-clock-pop" class="clock-readout clock-pop-btn nowrap" title="Simulation clock & timescale controls">⏱ <span id="sim-clock-readout">0.00h · 60x</span> ▾</button>
+      <button id="btn-toggle-tour" class="btn-tour nowrap" title="Launch 7-Chapter Guided Executive Demo Tour across all 7 Gulf Coast facilities">🎬 Tour</button>
       <button id="btn-toggle-skid" class="btn-accent nowrap" title="Open Tier-2 Unit Equipment Skids">⚙ Skids</button>
-      <button id="btn-toggle-cams" class="btn-accent active nowrap" title="Toggle 3D camera & sensor beacons">📷</button>
-      <button id="btn-alarm-cue" class="btn-subtle nowrap" title="Jump to highest-priority alarm camera">🚨</button>
       <button id="btn-toggle-chat" class="btn-accent nowrap" title="Open Agentic Plant Operations Copilot Chat">💬 Chat</button>
-      <span class="tb-sep"></span>
-      <button id="btn-toggle-plume" class="btn-subtle active nowrap" title="Toggle 3D Warp flare plume">☁</button>
-      <button id="btn-toggle-sat" class="btn-subtle active nowrap" title="Toggle satellite basemap">🛰</button>
-      <button id="btn-export-usd" class="btn-subtle nowrap" title="Download OpenUSD SimReady .usda stage">⬇ USD</button>
+      <button id="btn-view-pop" class="btn-subtle nowrap" title="3D Layers, Cameras, Focus Mode & OpenUSD Export">👁 View ▾</button>
     </div>
   </header>
+
+  <!-- Collapsible Simulation Timescale Popover -->
+  <div id="clock-popover" class="top-popover" style="display:none;">
+    <div class="pop-head">Simulation Timescale</div>
+    <div class="speed-group" id="speed-buttons">
+      <button data-speed="0" title="Pause simulation">⏸</button>
+      <button data-speed="1">1x</button>
+      <button data-speed="10">10x</button>
+      <button data-speed="60" class="active">60x</button>
+      <button data-speed="600">600x</button>
+      <button data-speed="1440">1440x</button>
+      <button data-speed="3600">3600x</button>
+    </div>
+    <div class="pop-row">
+      <button id="btn-step-1h" class="btn-subtle nowrap" title="Advance exactly 1 simulated hour">⏩ +1h Step</button>
+      <button id="btn-reset" class="btn-subtle nowrap" title="Reset clock & inventories">↺ Reset Sim</button>
+    </div>
+  </div>
+
+  <!-- Collapsible 3D View & Export Popover -->
+  <div id="view-popover" class="top-popover view-popover" style="display:none;">
+    <div class="pop-head">3D Viewport & Layers</div>
+    <button id="btn-toggle-labels" class="pop-item active"><span>🏷 3D Unit Callouts</span><span class="pop-state">ON</span></button>
+    <button id="btn-toggle-cams" class="pop-item active"><span>📷 Camera Beacons</span><span class="pop-state">ON</span></button>
+    <button id="btn-toggle-plume" class="pop-item active"><span>☁ 3D Warp Plume</span><span class="pop-state">ON</span></button>
+    <button id="btn-toggle-sat" class="pop-item active"><span>🛰 Satellite Basemap</span><span class="pop-state">ON</span></button>
+    <div class="pop-divider"></div>
+    <button id="btn-alarm-cue" class="pop-item"><span>🚨 Jump to Alarm Camera</span></button>
+    <button id="btn-focus-3d" class="pop-item"><span>⛶ Focus 3D (Hide Panels)</span><span class="pop-state">OFF</span></button>
+    <button id="btn-export-usd" class="pop-item"><span>⬇ Download OpenUSD (.usda)</span></button>
+  </div>
+
+  <!-- Desktop Sidebar Edge Collapse Tabs -->
+  <button id="btn-collapse-left" class="panel-collapse-btn collapse-left" title="Collapse/expand controls sidebar">‹</button>
+  <button id="btn-collapse-right" class="panel-collapse-btn collapse-right" title="Collapse/expand telemetry sidebar">›</button>
 
   <!-- Live Physics-Residual IDS Alert Banner (shown only when IDS alert active) -->
   <div id="ids-banner" class="ids-banner" style="display:none;">
@@ -102,7 +111,7 @@
     </section>
 
     <section class="card">
-      <h3>NVIDIA Warp 1.20 Plume & Calibration</h3>
+      <h3>NVIDIA Warp 1.20 Plume & Wind</h3>
       <label class="slider-row">
         <span>Wind Speed</span>
         <strong id="lbl-wind">10.0 mph</strong>
@@ -113,12 +122,17 @@
         <strong id="lbl-wind-dir">155°</strong>
         <input id="sl-wind-dir" type="range" min="0" max="355" step="5" value="155" />
       </label>
-      <button id="btn-calibrate" class="btn-accent full-w">⚡ Calibrate Hydraulics + Heater</button>
-      <label class="btn-subtle full-w file-btn" title="CSV columns: flow_kg_s, dp_bar (optional: duty_mw, coil_out_k, tube_skin_k)">
-        📄 Upload Historian CSV
-        <input id="input-csv" type="file" accept=".csv,text/csv" style="display:none;" />
-      </label>
-      <div id="calib-result" class="note-box"></div>
+      <details class="calib-details">
+        <summary>⚙ Historian Calibration &amp; CSV</summary>
+        <div class="calib-inner">
+          <button id="btn-calibrate" class="btn-accent full-w">⚡ Calibrate Hydraulics + Heater</button>
+          <label class="btn-subtle full-w file-btn" title="CSV columns: flow_kg_s, dp_bar (optional: duty_mw, coil_out_k, tube_skin_k)">
+            📄 Upload Historian CSV
+            <input id="input-csv" type="file" accept=".csv,text/csv" style="display:none;" />
+          </label>
+          <div id="calib-result" class="note-box"></div>
+        </div>
+      </details>
     </section>
   </aside>
 
@@ -330,6 +344,6 @@
     <button id="btn-mob-tour" class="mob-dock-btn mob-dock-tour">🎬 Tour</button>
   </nav>
 
-  <script type="module" src="/app.js?v=1.2"></script>
+  <script type="module" src="/app.js?v=1.5"></script>
 </body>
 </html>

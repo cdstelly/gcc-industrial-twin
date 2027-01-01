@@ -265,11 +265,11 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "switch_active_site",
-            "description": "Switch the active facility rendered in the 3D HUD & OT gateway ('motiva_port_arthur', 'sabine_pass_lng', 'lake_charles_cracker', 'basf_geismar', or 'st_james_crude_hub'). Call ONLY when the operator explicitly asks to switch plants.",
+            "description": "Switch the active facility rendered in the 3D HUD & OT gateway ('motiva_port_arthur', 'sabine_pass_lng', 'lake_charles_cracker', 'exxon_baton_rouge', 'basf_geismar', 'shell_geismar', or 'st_james_crude_hub'). Call ONLY when the operator explicitly asks to switch plants.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "site_id": {"type": "string", "description": "One of: motiva_port_arthur, sabine_pass_lng, lake_charles_cracker, basf_geismar, st_james_crude_hub."}
+                    "site_id": {"type": "string", "description": "One of: motiva_port_arthur, sabine_pass_lng, lake_charles_cracker, exxon_baton_rouge, basf_geismar, shell_geismar, st_james_crude_hub."}
                 },
                 "required": ["site_id"],
             },

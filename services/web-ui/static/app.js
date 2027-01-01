@@ -120,9 +120,74 @@ function init3D() {
       b.scale.setScalar(isAlarm ? pulse * 1.25 : 1.0);
     }
     if (state.activeFeedId) renderLiveCameraCanvas();
+    updateUnitCalloutPositions();
     renderer.render(scene, camera);
   };
   loop();
+}
+
+const unitCalloutEls = [];
+const _projVec = new THREE.Vector3();
+
+function rebuildUnitCallouts() {
+  const layer = document.getElementById("unit-labels-layer");
+  if (!layer) return;
+  layer.innerHTML = "";
+  unitCalloutEls.length = 0;
+  const prof = state.profile;
+  if (!prof) return;
+  const skidSet = new Set(Object.keys(state.live?.unit_skids || {}));
+  // Show clean labels for all Tier-2 skid units (plus main flare if < 4 labels)
+  const units = prof.units || [];
+  let targets = units.filter((u) => skidSet.has(u.id));
+  if (!targets.length) targets = units.slice(0, 4);
+  for (const u of targets) {
+    const el = document.createElement("button");
+    el.className = "unit-callout";
+    el.textContent = u.id;
+    el.title = `${u.id} — ${u.name} (click to inspect)`;
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (state.live?.unit_skids && state.live.unit_skids[u.id]) {
+        openSkidModal(u.id);
+      } else {
+        state.selectedUnit = u.id;
+        state.selectedTank = null;
+        renderInspector();
+      }
+    });
+    layer.appendChild(el);
+    unitCalloutEls.push({ uid: u.id, el });
+  }
+}
+
+function updateUnitCalloutPositions() {
+  const layer = document.getElementById("unit-labels-layer");
+  if (!layer || !camera) return;
+  const visible = state.showLabels !== false;
+  layer.style.display = visible ? "block" : "none";
+  if (!visible || !unitCalloutEls.length) return;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  for (const item of unitCalloutEls) {
+    const mesh = unitMeshes[item.uid];
+    if (!mesh) { item.el.style.display = "none"; continue; }
+    _projVec.copy(mesh.position);
+    _projVec.y += (mesh.userData.height || 2.5) * 0.55 + 1.2;
+    _projVec.project(camera);
+    if (_projVec.z > 1.0) { item.el.style.display = "none"; continue; }
+    const x = (_projVec.x * 0.5 + 0.5) * w;
+    const y = (-_projVec.y * 0.5 + 0.5) * h;
+    if (x < -40 || x > w + 40 || y < 56 || y > h - 20) {
+      item.el.style.display = "none";
+      continue;
+    }
+    item.el.style.display = "block";
+    item.el.style.left = `${x.toFixed(0)}px`;
+    item.el.style.top = `${y.toFixed(0)}px`;
+    const skidSum = (state.live?.unit_skids?.[item.uid] || {}).summary || {};
+    item.el.classList.toggle("is-alarm", (skidSum.alarm_count || 0) > 0);
+  }
 }
 
 function disposeScene() {
@@ -1062,14 +1127,21 @@ function renderTelemetry(st) {
   document.getElementById("sim-clock-readout").textContent = `${clk.sim_hours.toFixed(2)}h · ${clk.paused ? "PAUSED" : clk.sim_speed + "x"}`;
   document.getElementById("sim-clock-readout").title = `Simulated elapsed: ${clk.sim_hours.toFixed(2)} h (${clk.sim_days.toFixed(2)} days)`;
 
-  // Active speed button highlight + compact mobile/tablet dropdown sync
+  // Active speed button highlight + on-canvas wind/plume chip
   document.querySelectorAll("#speed-buttons button").forEach((btn) => {
     const sp = Number(btn.dataset.speed);
     const active = clk.paused ? sp === 0 : Math.abs(clk.sim_speed - sp) < 0.1;
     btn.classList.toggle("active", active);
   });
-  const speedSelEl = document.getElementById("speed-select");
-  if (speedSelEl) speedSelEl.value = String(clk.paused ? 0 : Math.round(clk.sim_speed || 60));
+  const chip = document.getElementById("canvas-hud-chip");
+  if (chip) {
+    const w = st.weather || {};
+    const pl = st.plume || {};
+    const wm = Number(w.active_wind_mph ?? w.wind_mph ?? 10).toFixed(0);
+    const wd = Math.round(Number(w.active_wind_dir_deg ?? w.wind_dir_deg ?? 155));
+    chip.textContent = `🧭 Wind ${wm} mph @ ${wd}° · Plume ${pl.max_conc_ppm ?? 0} ppm`;
+  }
+  if (!unitCalloutEls.length && st.unit_skids && state.profile) rebuildUnitCallouts();
 
   // Outage button highlights + unit colors
   const offSet = new Set(st.offline_units || []);
@@ -1740,7 +1812,7 @@ async function triggerFleetScenario(scenarioId) {
   const banner = document.getElementById("fleet-event-banner");
   if (banner) {
     banner.style.display = "block";
-    banner.innerHTML = `<strong>Executing regional disruption across all 5 Gulf Coast facilities…</strong> Stepping pandapipes, thermo/CoolProp, and compiled C FMUs…`;
+    banner.innerHTML = `<strong>Executing regional disruption across all 7 Gulf Coast facilities…</strong> Stepping pandapipes, thermo/CoolProp, and compiled C FMUs…`;
   }
   try {
     const data = await postJson("/api/fleet/scenario", { scenario_id: scenarioId }, "fleet_scenario");
@@ -1769,16 +1841,18 @@ function renderGulfCoastMap(data) {
   const sites = data.sites || [];
   const byId = Object.fromEntries(sites.map((s) => [s.site_id, s]));
 
-  // Geographic projection: TX-LA Gulf Coast (lon -94.60..-90.20, lat 29.20..30.55)
+  // Geographic projection: TX-LA Gulf Coast (lon -94.60..-90.20, lat 29.20..30.68)
   const px = (lon) => (((lon + 94.60) / 4.40) * 800 + 30).toFixed(1);
-  const py = (lat) => (((30.55 - lat) / 1.35) * 196 + 18).toFixed(1);
+  const py = (lat) => (((30.68 - lat) / 1.48) * 196 + 18).toFixed(1);
 
   const labelOffsets = {
-    motiva_port_arthur: { dx: -16, dy: -22, anchor: "end" },
-    sabine_pass_lng: { dx: 16, dy: 24, anchor: "start" },
-    lake_charles_cracker: { dx: 0, dy: -28, anchor: "middle" },
+    motiva_port_arthur: { dx: -14, dy: -22, anchor: "end" },
+    sabine_pass_lng: { dx: 14, dy: 24, anchor: "start" },
+    lake_charles_cracker: { dx: 0, dy: -26, anchor: "middle" },
+    exxon_baton_rouge: { dx: -18, dy: -6, anchor: "end" },
     basf_geismar: { dx: 18, dy: -18, anchor: "start" },
-    st_james_crude_hub: { dx: 16, dy: 20, anchor: "start" },
+    shell_geismar: { dx: 18, dy: 10, anchor: "start" },
+    st_james_crude_hub: { dx: -18, dy: 28, anchor: "end" },
   };
 
   const corridorSvg = (data.corridors || []).map((c) => {
@@ -1788,15 +1862,15 @@ function renderGulfCoastMap(data) {
     const x1 = Number(px(a.lon)), y1 = Number(py(a.lat));
     const x2 = Number(px(b.lon)), y2 = Number(py(b.lat));
     const mx = (x1 + x2) / 2;
-    const my = (y1 + y2) / 2 + (c.id === "corridor_giww_barge" ? 54 : (c.id === "corridor_tx_la_gas" ? -44 : 0));
+    const my = (y1 + y2) / 2 + (c.id === "corridor_giww_barge" ? 56 : (c.id === "corridor_tx_la_gas" ? -34 : (c.id === "corridor_bayou_bridge" ? 28 : 0)));
     const d = `M ${x1} ${y1} Q ${mx.toFixed(1)} ${my.toFixed(1)} ${x2} ${y2}`;
-    const lx = (0.25 * x1 + 0.5 * mx + 0.25 * x2 + (c.id === "corridor_tx_la_gas" ? -18 : 0)).toFixed(1);
-    const ly = (0.25 * y1 + 0.5 * my + 0.25 * y2 + (c.id === "corridor_giww_barge" ? 13 : -9)).toFixed(1);
+    const lx = (0.25 * x1 + 0.5 * mx + 0.25 * x2 + (c.id === "corridor_tx_la_gas" ? -82 : (c.id === "corridor_bayou_bridge" ? -92 : 0))).toFixed(1);
+    const ly = (0.25 * y1 + 0.5 * my + 0.25 * y2 + (c.id === "corridor_giww_barge" ? 13 : (c.id === "corridor_bayou_bridge" ? 16 : -9))).toFixed(1);
     const isCut = data.active_event?.id === "fleet_pipeline_cut" && c.id === "corridor_tx_la_gas";
     const col = isCut ? "#ef4444" : c.color;
     return `
       <path d="${d}" fill="none" stroke="${col}" stroke-width="${isCut ? 2.6 : 1.9}" stroke-opacity="0.72" class="fleet-corridor-line" />
-      ${c.distance_km > 50 ? `<text x="${lx}" y="${ly}" fill="${col}" font-size="9.5" font-family="ui-monospace,Menlo,monospace" text-anchor="middle" opacity="0.92">${c.label} (${c.distance_km} km)${isCut ? " ⚠ CUT" : ""}</text>` : ""}
+      ${c.distance_km >= 180 ? `<text x="${lx}" y="${ly}" fill="${col}" font-size="8.8" font-family="ui-monospace,Menlo,monospace" text-anchor="middle" opacity="0.92">${c.label} (${c.distance_km} km)${isCut ? " ⚠ CUT" : ""}</text>` : ""}
     `;
   }).join("");
 
@@ -1846,8 +1920,8 @@ function renderGulfCoastMap(data) {
       <path d="M 656 10 Q 674 42 692 70 Q 726 98 764 114 Q 802 142 824 190" fill="none" stroke="rgba(34,211,238,0.45)" stroke-width="2.6" />
       <!-- Geographic Context Labels -->
       <text x="64" y="34" fill="#64748b" font-size="10" font-weight="700" letter-spacing="0.14em">TEXAS</text>
-      <text x="488" y="24" fill="#64748b" font-size="10" font-weight="700" letter-spacing="0.14em">LOUISIANA</text>
-      <text x="722" y="42" fill="#38bdf8" font-size="9" opacity="0.65" font-family="ui-monospace,Menlo,monospace">Mississippi River Corridor</text>
+      <text x="398" y="24" fill="#64748b" font-size="10" font-weight="700" letter-spacing="0.14em">LOUISIANA</text>
+      <text x="722" y="36" fill="#38bdf8" font-size="9" opacity="0.65" font-family="ui-monospace,Menlo,monospace">Mississippi River Corridor</text>
       <text x="410" y="212" fill="#38bdf8" font-size="11" font-weight="700" opacity="0.45" letter-spacing="0.22em" text-anchor="middle">GULF OF MEXICO</text>
       <text x="36" y="220" fill="#475569" font-size="9" font-family="ui-monospace,Menlo,monospace">29.2°N – 30.6°N · 94.6°W – 90.2°W · Click any facility pin to enter live 3D Digital Twin</text>
       ${corridorSvg}
@@ -2245,6 +2319,7 @@ async function switchSite(siteId, preserveState = false) {
     applySiteUISchema(res.profile);
     buildSceneFromProfile(res.profile);
     renderTelemetry(res.state);
+    rebuildUnitCallouts();
     layoutFloatingModals();
   } catch (err) {
     if (err?.name !== "AbortError") console.error("Site switch failed:", err);
@@ -2275,25 +2350,95 @@ async function boot() {
     if (fb) fb.textContent = `🌐 Fleet (${sitesInfo.sites.length})`;
   }
 
+  state.showLabels = true;
   state.profile = profile;
   applySiteUISchema(profile);
   buildSceneFromProfile(profile);
   renderTelemetry(live);
+  rebuildUnitCallouts();
   const bootEl = document.getElementById("boot-overlay");
   if (bootEl) {
     bootEl.classList.add("fade-out");
     setTimeout(() => { bootEl.style.display = "none"; }, 260);
   }
 
-  // Sync compact speed dropdown (used < 1280px & mobile) with speed buttons
-  const speedSel = document.getElementById("speed-select");
-  if (speedSel) {
-    speedSel.addEventListener("change", async () => {
-      const spd = Number(speedSel.value);
-      const st = await postJson("/api/sim/clock", { sim_speed: spd, paused: spd === 0 }, "speed_select");
-      renderTelemetry(st);
-    });
-  }
+  // Collapsible Clock & View Popovers (decluttered topbar)
+  const clockPop = document.getElementById("clock-popover");
+  const viewPop = document.getElementById("view-popover");
+  const btnClockPop = document.getElementById("btn-clock-pop");
+  const btnViewPop = document.getElementById("btn-view-pop");
+  const closePopovers = () => {
+    if (clockPop) clockPop.style.display = "none";
+    if (viewPop) viewPop.style.display = "none";
+    btnClockPop?.classList.remove("active");
+    btnViewPop?.classList.remove("active");
+  };
+  const openPopoverAt = (pop, btn) => {
+    if (!pop || !btn) return;
+    const wasOpen = pop.style.display !== "none";
+    closePopovers();
+    if (!wasOpen) {
+      const r = btn.getBoundingClientRect();
+      pop.style.right = `${Math.max(10, window.innerWidth - r.right)}px`;
+      pop.style.display = "flex";
+      btn.classList.add("active");
+    }
+  };
+  btnClockPop?.addEventListener("click", (e) => { e.stopPropagation(); openPopoverAt(clockPop, btnClockPop); });
+  btnViewPop?.addEventListener("click", (e) => { e.stopPropagation(); openPopoverAt(viewPop, btnViewPop); });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".top-popover") && !e.target.closest("#btn-clock-pop") && !e.target.closest("#btn-view-pop")) {
+      closePopovers();
+    }
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePopovers(); });
+
+  // Sync ON/OFF badges inside View menu
+  const syncViewStates = () => {
+    const map = [
+      ["btn-toggle-labels", state.showLabels !== false],
+      ["btn-toggle-cams", state.showCams !== false],
+      ["btn-toggle-plume", state.showPlume !== false],
+      ["btn-toggle-sat", state.showSat !== false],
+      ["btn-focus-3d", document.body.classList.contains("left-collapsed") && document.body.classList.contains("right-collapsed")],
+    ];
+    for (const [id, on] of map) {
+      const b = document.getElementById(id);
+      if (!b) continue;
+      b.classList.toggle("active", !!on);
+      const stEl = b.querySelector(".pop-state");
+      if (stEl) stEl.textContent = on ? "ON" : "OFF";
+    }
+  };
+  document.getElementById("btn-toggle-labels")?.addEventListener("click", () => {
+    state.showLabels = !(state.showLabels !== false);
+    syncViewStates();
+  });
+  ["btn-toggle-cams", "btn-toggle-plume", "btn-toggle-sat"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", () => setTimeout(syncViewStates, 10));
+  });
+  ["btn-alarm-cue", "btn-export-usd"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", closePopovers);
+  });
+
+  // Desktop Sidebar Collapse Tabs + Focus 3D Mode
+  const btnColL = document.getElementById("btn-collapse-left");
+  const btnColR = document.getElementById("btn-collapse-right");
+  const syncCollapseArrows = () => {
+    if (btnColL) btnColL.textContent = document.body.classList.contains("left-collapsed") ? "›" : "‹";
+    if (btnColR) btnColR.textContent = document.body.classList.contains("right-collapsed") ? "‹" : "›";
+    syncViewStates();
+  };
+  btnColL?.addEventListener("click", () => { document.body.classList.toggle("left-collapsed"); syncCollapseArrows(); });
+  btnColR?.addEventListener("click", () => { document.body.classList.toggle("right-collapsed"); syncCollapseArrows(); });
+  document.getElementById("btn-focus-3d")?.addEventListener("click", () => {
+    const allHidden = document.body.classList.contains("left-collapsed") && document.body.classList.contains("right-collapsed");
+    document.body.classList.toggle("left-collapsed", !allHidden);
+    document.body.classList.toggle("right-collapsed", !allHidden);
+    syncCollapseArrows();
+    closePopovers();
+  });
+  syncCollapseArrows();
 
   // Mobile / tablet slide-over panel drawer toggles (< 1100px)
   const leftPanel = document.querySelector(".panel-left");

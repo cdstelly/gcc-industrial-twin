@@ -1,13 +1,13 @@
 # Gulf Coast Cyber — Multi-Site Industrial Digital Twin (`gcc-industrial-twin`)
 
-[![Facilities](https://img.shields.io/badge/Gulf_Coast_Corridor-5_Live_Facilities-0ea5e9?style=flat-square)](#5-facility-fleet-scorecard)
+[![Facilities](https://img.shields.io/badge/Gulf_Coast_Corridor-7_Live_Facilities-0ea5e9?style=flat-square)](#7-facility-fleet-scorecard)
 [![Physics](https://img.shields.io/badge/Physics-NVIDIA_Warp_1.20_+_3_Native_FMUs-76b900?style=flat-square)](#realism-ledger-zero-hand-coded-process-equations)
-[![Topology](https://img.shields.io/badge/Topology-OpenUSD_SimReady_+_164_DEXPI_Assets-6366f1?style=flat-square)](#architecture)
+[![Topology](https://img.shields.io/badge/Topology-OpenUSD_SimReady_+_224_DEXPI_Assets-6366f1?style=flat-square)](#architecture)
 [![OT Protocols](https://img.shields.io/badge/OT_Protocols-OPC--UA_%2B_Modbus%2FTCP_%2B_IDS-f97316?style=flat-square)](#cyber-physical-attack-lab--guided-demo-tour)
-[![MCP Native](https://img.shields.io/badge/MCP-Fleet_%2B_5_Per--Site_Servers-10b981?style=flat-square)](#connect-mcp-clients-per-site-isolation--fleet-comparison)
+[![MCP Native](https://img.shields.io/badge/MCP-Fleet_%2B_7_Per--Site_Servers-10b981?style=flat-square)](#connect-mcp-clients-per-site-isolation--fleet-comparison)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0_No_Claude-ef4444?style=flat-square)](LICENSE)
 
-A **physics-backed, multi-site OT/ICS cyber-physical digital twin** spanning five real TX–LA Gulf Coast industrial facilities — combining **OpenUSD SimReady** topology, **compiled native C FMI 2.0 `.fmu` reactors & furnaces**, **real thermodynamic/hydraulic solvers** (`pandapipes`, `CoolProp`, `thermo`, `ht`, `fluids`), **NVIDIA Warp 3D dispersion PDEs**, live **OPC-UA & Modbus/TCP** gateways, **Physics-Residual IDS**, **20 thermal/CCTV camera loops**, and **6 Model Context Protocol (MCP) servers**.
+A **physics-backed, multi-site OT/ICS cyber-physical digital twin** spanning **seven real TX–LA Gulf Coast industrial facilities** — combining **OpenUSD SimReady** topology, **compiled native C FMI 2.0 `.fmu` reactors & furnaces**, **real thermodynamic/hydraulic solvers** (`pandapipes`, `CoolProp`, `thermo`, `ht`, `fluids`), **NVIDIA Warp 3D dispersion PDEs**, live **OPC-UA & Modbus/TCP** gateways, **Physics-Residual IDS**, **28 thermal/CCTV camera loops**, and **8 Model Context Protocol (MCP) servers**.
 
 Built **100% from non-NDA public data** (OpenStreetMap footprints, conformal `EPSG:3857` Esri satellite imagery, EIA/public process capacities). Runs locally on Apple Silicon (`arm64` Docker, Warp CPU) and deploys identically onto a **GCP NVIDIA L4 GPU VM** (`docker-compose.gcp-l4.yml`, Warp CUDA + PhysicsNeMo/Apollo CFD surrogates).
 
@@ -50,18 +50,20 @@ Built **100% from non-NDA public data** (OpenStreetMap footprints, conformal `EP
 
 ---
 
-## 5-Facility Fleet Scorecard
+## 7-Facility Fleet Scorecard
 
-All **5 facilities** run concurrently inside `SiteRegistry` with **0.0% SI mass-balance closure error**, state-preserving site switching, and dedicated per-site MCP isolation:
+All **7 facilities** run concurrently inside `SiteRegistry` with **0.0% SI mass-balance closure error**, sub-second pre-baked `EPSG:3857` site switching, and dedicated per-site MCP isolation:
 
 | Facility | Location & Scale | Units | OSM Tanks / Spheres | Tier-2 Skids (DEXPI Assets) | Native FMU / Core Physics | Signature Cyber-Physical Drills |
 | :--- | :--- | :---: | :---: | :---: | :--- | :--- |
 | **Motiva Port Arthur Refinery** | Port Arthur, TX · `656,400 BPCD` | 22 | 182 | 4 (`44` assets) | **`VPS5HeaterCDU.fmu`**, `pandapipes`, `thermo` PRMIX, `CoolProp`, `ht`/`fluids` | `K-101` surge, Tank FDI spoof (`IDS-FDI-001`), FCCU afterburn, HCU runaway |
 | **Cheniere Sabine Pass LNG** | Cameron Parish, LA · `30 MTPA` | 16 | 11 *(5× 80 m LNG)* | 3 (`30` assets) | `CoolProp` `-160 °C` CH₄, `ht` MCHE, SIL-3 `ESD-701` | MCHE warm-up, LNG tank rollover (`IDS-LNG-BOG-001`), Berth ESD bypass |
 | **Sasol Lake Charles Cracker** | Westlake, LA · `1.54 Mt/yr C₂H₄` | 18 | 38 *(cryo spheres/silos)* | 3 (`30` assets) | **`EthaneCrackerFurnace.fmu`**, Cryo `C2-SPLITTER`, `2,600-bar` LDPE | Radiant tube creep (`>1075 °C`, `IDS-LC-TMT-001`), C2 refrig trip, LDPE decomp |
+| **ExxonMobil Baton Rouge Refinery** | Baton Rouge, LA · `523,500 BPCD` | 18 | 583 | 3 (`30` assets) | **`VPS5HeaterCDU.fmu`** (`PSLA-7`), `PCLA-3` FCCU, `COKER-2`, `thermo`/`CoolProp` | `PSLA-7` trip, `PCLA-3` afterburn (`IDS-XOM-FCCU-002`), Coker foamover, Crude FDI |
 | **BASF Geismar Verbund** | Geismar, LA · `~600 kt/yr` MDI/EO | 21 | 160 | 3 (`30` assets) | **`EOReactorCSTR.fmu`**, `thermo` chemical EOS, 42-bar steam | EO Arrhenius runaway (`>278 °C`), `PHOSGENE-1` `Cl₂` breach (`IDS-BASF-CL2-002`), CW loss |
+| **Shell Geismar Chemical** | Geismar, LA · `1.3+ Mt/yr` SHOP | 16 | 251 | 3 (`30` assets) | **`EOReactorCSTR.fmu`**, `SHOP-AO4` oligomerization, `NEODOL`, `DOCK-SHELL` | `SHOP-AO4` exotherm (`IDS-SH-AO4-001`), EO runaway (`IDS-SH-EO-002`), LAO FDI spoof |
 | **St. James Crude Midstream Hub** | St. James, LA · `56 MMBBL` / `2.04 MMBPD` | 18 | 120 *(up to 108 m Ø)* | 3 (`30` assets) | Joukowsky `ΔP = ρ·a·Δv` surge, RTTM leak, LOCAP 48″ / Capline 40″ | Water-hammer MAOP breach (`>76 bar`, `IDS-SJ-SURGE-001`), 40″ rupture, Dock VRU/ESD |
-| **Fleet Totals** | **TX–LA Gulf Coast Corridor** | **95** | **511** | **16 (`164` assets)** | **3 Compiled C FMUs + Warp 3D PDE** | **20 Single-Site + 4 Regional Multi-Site Scenarios** |
+| **Fleet Totals** | **TX–LA Gulf Coast Corridor** | **129** | **1,345** | **22 (`224` assets)** | **3 Compiled C FMUs + Warp 3D PDE** | **28 Single-Site + 4 Regional Multi-Site Scenarios** |
 
 ---
 
@@ -148,13 +150,15 @@ Connect AI assistants (Antigravity, Cursor, LM Studio, or any Streamable-HTTP MC
     "gcc-motiva-port-arthur": { "url": "http://127.0.0.1:8096/sites/motiva_port_arthur/mcp" },
     "gcc-sabine-pass-lng": { "url": "http://127.0.0.1:8096/sites/sabine_pass_lng/mcp" },
     "gcc-lake-charles-cracker": { "url": "http://127.0.0.1:8096/sites/lake_charles_cracker/mcp" },
+    "gcc-exxon-baton-rouge": { "url": "http://127.0.0.1:8096/sites/exxon_baton_rouge/mcp" },
     "gcc-basf-geismar": { "url": "http://127.0.0.1:8096/sites/basf_geismar/mcp" },
+    "gcc-shell-geismar": { "url": "http://127.0.0.1:8096/sites/shell_geismar/mcp" },
     "gcc-st-james-crude-hub": { "url": "http://127.0.0.1:8096/sites/st_james_crude_hub/mcp" }
   }
 }
 ```
 
-### 3. Run the End-to-End Verification Suite (20 Tests)
+### 3. Run the End-to-End Verification Suite (21 Tests)
 ```bash
 python3 tests/test_industrial_twin.py
 ```

@@ -50,4 +50,20 @@ SITE_CATALOG: List[Dict[str, str]] = [
         "label": "Sasol Lake Charles Ethane Cracker Complex (1.54 Mt/yr C2H4 + LDPE/LLDPE/EO-EG, 18 units, 38 cryo spheres/silos, compiled C EthaneCrackerFurnace.fmu, 3 skids / 30 assets)",
         "default_skid": "CRACKER-FURN",
     },
+    {
+        "site_id": "exxon_baton_rouge",
+        "mcp_name": "gcc-exxon-baton-rouge",
+        "short_name": "Exxon Baton Rouge",
+        "facility_type": "Integrated Refinery & Chemical (523.5k BPCD)",
+        "label": "ExxonMobil Baton Rouge Refinery & Chemical Complex (523.5k BPCD, 18 units, 583 OSM tanks, PSLA-7 FMU + historic PCLA-3 FCCU + COKER-2, 3 skids / 30 assets)",
+        "default_skid": "PSLA-7",
+    },
+    {
+        "site_id": "shell_geismar",
+        "mcp_name": "gcc-shell-geismar",
+        "short_name": "Shell Geismar",
+        "facility_type": "Alpha Olefins (1.3+ Mt/yr SHOP) & EO/NEODOL",
+        "label": "Shell Geismar Chemical Complex (1.3+ Mt/yr SHOP Alpha Olefins AO-1..AO-4, EO/MEG C FMU, NEODOL alcohols, 16 units, 251 OSM tanks, 3 skids / 30 assets)",
+        "default_skid": "SHOP-AO4",
+    },
 ]

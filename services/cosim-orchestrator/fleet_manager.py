@@ -36,11 +36,29 @@ FLEET_CORRIDORS: List[Dict[str, Any]] = [
     {
         "id": "corridor_tx_la_gas",
         "from_site": "lake_charles_cracker",
-        "to_site": "basf_geismar",
-        "label": "Gulf Coast Ethylene & Gas Spine",
-        "distance_km": 220,
-        "commodities": "Merchant Ethylene · Natural Gas",
+        "to_site": "exxon_baton_rouge",
+        "label": "Gulf Coast Ethylene & Crude Spine",
+        "distance_km": 205,
+        "commodities": "Merchant Ethylene · Colonial/Refinery Feed",
         "color": "#a855f7",
+    },
+    {
+        "id": "corridor_br_geismar",
+        "from_site": "exxon_baton_rouge",
+        "to_site": "basf_geismar",
+        "label": "Mississippi River Corridor North",
+        "distance_km": 34,
+        "commodities": "River Barges · Chemical & Fuel Pipelines",
+        "color": "#38bdf8",
+    },
+    {
+        "id": "corridor_geismar_link",
+        "from_site": "basf_geismar",
+        "to_site": "shell_geismar",
+        "label": "Geismar Hwy 75 Spine",
+        "distance_km": 3,
+        "commodities": "Ethylene · Steam · Industrial Gas",
+        "color": "#f97316",
     },
     {
         "id": "corridor_giww_barge",
@@ -53,10 +71,10 @@ FLEET_CORRIDORS: List[Dict[str, Any]] = [
     },
     {
         "id": "corridor_mississippi",
-        "from_site": "basf_geismar",
+        "from_site": "shell_geismar",
         "to_site": "st_james_crude_hub",
-        "label": "Mississippi River Corridor",
-        "distance_km": 26,
+        "label": "Mississippi River Corridor South",
+        "distance_km": 24,
         "commodities": "Deepwater Tankers & Chemical Barges",
         "color": "#22d3ee",
     },
@@ -214,6 +232,26 @@ def _site_headline_metrics(site_id: str, st: Dict[str, Any]) -> Dict[str, Any]:
             "secondary_kpi_value": f"{cr.get('tmt_c', 982)}°C · {int(ld.get('press_bar', 2600)):,}b",
             "accent_color": "#c084fc",
         }
+    if site_id == "shell_geismar":
+        ao = (skids.get("SHOP-AO4") or {}).get("summary") or {}
+        eo = fmu.get("eo_reactor") or {}
+        return {
+            "primary_kpi_label": "SHOP Alpha Olefins",
+            "primary_kpi_value": f"{ut.get('shop_mtyr', 1.35)} Mt/yr · {ut.get('shop_lao_th', 155)} t/h",
+            "secondary_kpi_label": "AO-4 / EO FMU",
+            "secondary_kpi_value": f"{ao.get('rx_temp_c', 96)}°C · {eo.get('reactor_temp_c', 241)}°C",
+            "accent_color": "#f97316",
+        }
+    if site_id == "exxon_baton_rouge":
+        p7 = fmu.get("psla7_fired_heater") or {}
+        fcc = (skids.get("PCLA-3") or {}).get("summary") or {}
+        return {
+            "primary_kpi_label": "Crude Charge",
+            "primary_kpi_value": f"{int(ut.get('crude_charge_bpcd', 523500)):,} BPCD",
+            "secondary_kpi_label": "PSLA-7 / PCLA-3",
+            "secondary_kpi_value": f"{p7.get('tube_skin_f', 745)}°F · {fcc.get('regen_temp_c', 704)}°C",
+            "accent_color": "#ef4444",
+        }
     return {
         "primary_kpi_label": "Throughput",
         "primary_kpi_value": "Nominal",
@@ -368,6 +406,8 @@ async def execute_fleet_scenario(rt: Any, cache_dir: Path, scenario_id: str) -> 
         cracker = sites_map.get("lake_charles_cracker")
         basf = sites_map.get("basf_geismar")
         stjames = sites_map.get("st_james_crude_hub")
+        shell = sites_map.get("shell_geismar")
+        exxon = sites_map.get("exxon_baton_rouge")
 
         if scenario_id == "fleet_cat3_hurricane":
             if motiva:
@@ -390,6 +430,14 @@ async def execute_fleet_scenario(rt: Any, cache_dir: Path, scenario_id: str) -> 
                 stjames.apply_controls({"set_unit_offline": {"DOCK-PLAINS": True, "DOCK-NUSTAR-1": True}, "marine_dispatch_bpcd": 600000})
                 rt.site_overrides["st_james_crude_hub"] = {"wind_mph": 98.0, "wind_dir_deg": 135.0, "flare_mscfh": 65.0}
                 stjames.step(8.0 * 3600.0, 12, 8.0 * 3600.0, 98.0, 135.0, 65.0)
+            if shell:
+                shell.apply_controls({"set_unit_offline": {"DOCK-SHELL": True}, "barge_rail_export_th": 60.0})
+                rt.site_overrides["shell_geismar"] = {"wind_mph": 95.0, "wind_dir_deg": 132.0, "flare_mscfh": 72.0}
+                shell.step(8.0 * 3600.0, 12, 8.0 * 3600.0, 95.0, 132.0, 72.0)
+            if exxon:
+                exxon.apply_controls({"set_unit_offline": {"DOCK-XOM": True}, "colonial_export_bpcd": 220000})
+                rt.site_overrides["exxon_baton_rouge"] = {"wind_mph": 88.0, "wind_dir_deg": 138.0, "flare_mscfh": 82.0}
+                exxon.step(8.0 * 3600.0, 12, 8.0 * 3600.0, 88.0, 138.0, 82.0)
 
         elif scenario_id == "fleet_pipeline_cut":
             if motiva:
@@ -407,6 +455,12 @@ async def execute_fleet_scenario(rt: Any, cache_dir: Path, scenario_id: str) -> 
             if stjames:
                 stjames.apply_controls({"set_offline": "BAYOU-BRIDGE", "bayou_bridge_bpcd": 0.0})
                 stjames.step(6.0 * 3600.0, 10, 6.0 * 3600.0, None, None, None)
+            if shell:
+                shell.apply_controls({"ethylene_feed_th": 110.0, "set_unit_offline": {"SHOP-AO3": True}})
+                shell.step(6.0 * 3600.0, 10, 6.0 * 3600.0, None, None, None)
+            if exxon:
+                exxon.apply_controls({"refinery_charge_bpcd": 360000, "set_unit_offline": {"COLONIAL-OUT": True}})
+                exxon.step(6.0 * 3600.0, 10, 6.0 * 3600.0, None, None, None)
 
         elif scenario_id == "fleet_coordinated_cyber":
             if motiva:
@@ -438,6 +492,14 @@ async def execute_fleet_scenario(rt: Any, cache_dir: Path, scenario_id: str) -> 
                 stjames.apply_skid_controls("LOCAP-48", {"surge_relief_auto": False, "rapid_slam_active": True, "mov1101_pos_pct": 8.0, "p1101_speed_pct": 104.0})
                 rt.site_overrides["st_james_crude_hub"] = {"wind_mph": 11.0, "wind_dir_deg": 150.0, "flare_mscfh": 95.0}
                 stjames.step(300.0, 6, 300.0, 11.0, 150.0, 95.0)
+            if shell:
+                shell.apply_skid_controls("SHOP-AO4", {"exotherm_fault": True, "cw_flow_pct": 32.0, "k401_recycle_pct": 55.0})
+                rt.site_overrides["shell_geismar"] = {"wind_mph": 11.0, "wind_dir_deg": 148.0, "flare_mscfh": 115.0}
+                shell.step(480.0, 8, 480.0, 11.0, 148.0, 115.0)
+            if exxon:
+                exxon.apply_skid_controls("PCLA-3", {"afterburn_fault": True, "air_blower_pct": 102.0})
+                rt.site_overrides["exxon_baton_rouge"] = {"wind_mph": 10.0, "wind_dir_deg": 155.0, "flare_mscfh": 125.0}
+                exxon.step(480.0, 8, 480.0, 10.0, 155.0, 125.0)
 
         elif scenario_id == "fleet_heat_dome":
             if motiva and motiva.plant is not None:
@@ -468,6 +530,18 @@ async def execute_fleet_scenario(rt: Any, cache_dir: Path, scenario_id: str) -> 
                 stjames.weather["ambient_temp_k"] = 314.15
                 stjames.apply_skid_controls("DOCK-PLAINS", {"vru1301_running": False})
                 stjames.step(600.0, 6, 600.0, None, None, None)
+            if shell and shell.plant is not None:
+                shell.plant.ambient_temp_k = 314.15
+                shell.weather["ambient_temp_k"] = 314.15
+                shell.apply_controls({"cw_supply_c": 36.5, "set_unit_offline": {"SHELL-COGEN": True}})
+                shell.apply_skid_controls("EO-MEG-SHELL", {"coolant_flow_frac": 0.28, "o2_mol_pct": 8.9})
+                shell.step(600.0, 10, 600.0, None, None, None)
+            if exxon and exxon.plant is not None:
+                exxon.plant.ambient_temp_k = 314.15
+                exxon.weather["ambient_temp_k"] = 314.15
+                exxon.apply_controls({"hx_fouling_factor": 0.45})
+                exxon.apply_skid_controls("PSLA-7", {"target_coil_k": 690.0, "extra_fouling": 0.45})
+                exxon.step(600.0, 8, 600.0, None, None, None)
 
         # Sync active HUD site's overrides & Warp plume so the 3D scene matches immediately
         act_ov = rt.site_overrides.get(rt.registry.active_site_id) or {}

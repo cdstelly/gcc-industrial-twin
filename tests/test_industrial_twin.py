@@ -774,23 +774,23 @@ def test_17_basf_geismar_verbund_fmu_toxic_plume_and_mcp():
 
 
 def test_18_gulf_coast_fleet_overview_regional_scenarios_and_mcp():
-    # 1. Verify GET /api/fleet/overview across all 5 Gulf Coast facilities
+    # 1. Verify GET /api/fleet/overview across all 7 Gulf Coast facilities
     ov = get_json(f"{BASE}/api/fleet/overview")
-    assert ov["site_count"] == 5
-    assert len(ov["corridors"]) == 5
+    assert ov["site_count"] == 7
+    assert len(ov["corridors"]) == 7
     assert len(ov["scenarios"]) == 4
-    assert ov["totals"]["facilities"] == 5
-    assert ov["totals"]["units"] == 95
-    assert ov["totals"]["skids"] == 16
-    assert ov["totals"]["skid_assets"] == 164
+    assert ov["totals"]["facilities"] == 7
+    assert ov["totals"]["units"] == 129
+    assert ov["totals"]["skids"] == 22
+    assert ov["totals"]["skid_assets"] == 224
 
-    # 2. Run Coordinated Gulf Coast ICS Cyber Campaign across all 5 facilities at once
+    # 2. Run Coordinated Gulf Coast ICS Cyber Campaign across all 7 facilities at once
     cy = post_json(f"{BASE}/api/fleet/scenario", {"scenario_id": "fleet_coordinated_cyber"}, timeout=60)
     assert cy["active_event"]["id"] == "fleet_coordinated_cyber"
     assert cy["totals"]["highest_severity"] == "CRITICAL"
-    assert cy["totals"]["ids_alerts"] >= 5
+    assert cy["totals"]["ids_alerts"] >= 7
     by_id = {s["site_id"]: s for s in cy["sites"]}
-    for sid in ("motiva_port_arthur", "sabine_pass_lng", "lake_charles_cracker", "basf_geismar", "st_james_crude_hub"):
+    for sid in ("motiva_port_arthur", "sabine_pass_lng", "lake_charles_cracker", "exxon_baton_rouge", "basf_geismar", "shell_geismar", "st_james_crude_hub"):
         assert by_id[sid]["status"] == "CRITICAL", f"Expected {sid} CRITICAL, got {by_id[sid]}"
 
     # 3. Verify preserve_state=True enters BASF Geismar directly inside the active toxic Cl2 breach
@@ -836,7 +836,7 @@ def test_18_gulf_coast_fleet_overview_regional_scenarios_and_mcp():
         endpoint="/mcp",
     )
     mcp_ov = json.loads(mcp_res["result"]["content"][0]["text"])
-    assert mcp_ov["totals"]["facilities"] == 5
+    assert mcp_ov["totals"]["facilities"] == 7
     post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"}, timeout=30)
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
 
@@ -926,6 +926,47 @@ def test_20_lake_charles_cracker_fmu_ldpe_decomp_and_mcp():
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
 
 
+def test_21_shell_geismar_and_exxon_baton_rouge_sites_and_mcp():
+    # 1. Shell Geismar (1.3+ Mt/yr SHOP Alpha Olefins + EO/MEG FMU + 251 OSM tanks)
+    sw_sh = post_json(f"{BASE}/api/sites/select", {"site_id": "shell_geismar"}, timeout=45)
+    assert sw_sh["active_site_id"] == "shell_geismar"
+    assert len(sw_sh["profile"]["units"]) == 16
+    assert len(sw_sh["profile"]["geospatial"]["tanks"]) >= 200
+    assert sw_sh["state"]["hydraulics"]["converged"] is True
+    assert sw_sh["state"]["utilities"]["mass_closure_err_pct"] < 0.1
+    sk_sh = get_json(f"{BASE}/api/skids")
+    assert sk_sh["count"] == 3 and sk_sh["total_assets"] == 30
+    exo = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "shell_ao4_oligomer_exotherm", "reset_first": True}, timeout=30)
+    assert exo["unit_skids"]["SHOP-AO4"]["summary"]["exotherm_alarm"] is True
+    assert any(a["id"] == "IDS-SH-AO4-001" for a in exo["cyber_lab"]["ids"]["alerts"])
+    post_json(f"{BASE}/api/cyber/contain", {"reset_sim": True}, timeout=30)
+
+    # 2. ExxonMobil Baton Rouge Refinery (523.5k BPCD + PSLA-7 FMU + PCLA-3 FCCU + 583 OSM tanks)
+    sw_xo = post_json(f"{BASE}/api/sites/select", {"site_id": "exxon_baton_rouge"}, timeout=45)
+    assert sw_xo["active_site_id"] == "exxon_baton_rouge"
+    assert len(sw_xo["profile"]["units"]) == 18
+    assert len(sw_xo["profile"]["geospatial"]["tanks"]) >= 500
+    assert sw_xo["state"]["hydraulics"]["converged"] is True
+    assert sw_xo["state"]["utilities"]["mass_closure_err_pct"] < 0.1
+    sk_xo = get_json(f"{BASE}/api/skids")
+    assert sk_xo["count"] == 3 and sk_xo["total_assets"] == 30
+    ab = post_json(f"{BASE}/api/cyber/scenario", {"scenario_id": "xom_fccu_afterburn_attack", "reset_first": True}, timeout=30)
+    assert ab["unit_skids"]["PCLA-3"]["summary"]["afterburn_alarm"] is True
+    assert any(a["id"] == "IDS-XOM-FCCU-002" for a in ab["cyber_lab"]["ids"]["alerts"])
+    post_json(f"{BASE}/api/cyber/contain", {"reset_sim": True}, timeout=30)
+
+    # 3. Verify isolated MCP endpoints for both new facilities
+    for idx, sid in enumerate(("shell_geismar", "exxon_baton_rouge"), start=70):
+        init_r, msid = _mcp_rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": f"v-{sid}", "version": "1.0"}}, req_id=idx, endpoint=f"/sites/{sid}/mcp")
+        assert "result" in init_r
+        urllib.request.urlopen(urllib.request.Request(f"{MCP}/sites/{sid}/mcp", data=json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}).encode(), headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "mcp-session-id": msid}, method="POST"), timeout=10).close()
+        call_r, _ = _mcp_rpc("tools/call", {"name": "get_plant_overview", "arguments": {}}, session_id=msid, req_id=idx + 10, endpoint=f"/sites/{sid}/mcp")
+        assert json.loads(call_r["result"]["content"][0]["text"])["site_id"] == sid
+
+    post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"}, timeout=30)
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
+
+
 if __name__ == "__main__":
     tests = [
         test_01_health_and_solvers,
@@ -948,6 +989,7 @@ if __name__ == "__main__":
         test_18_gulf_coast_fleet_overview_regional_scenarios_and_mcp,
         test_19_st_james_crude_hub_water_hammer_rttm_and_mcp,
         test_20_lake_charles_cracker_fmu_ldpe_decomp_and_mcp,
+        test_21_shell_geismar_and_exxon_baton_rouge_sites_and_mcp,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)
