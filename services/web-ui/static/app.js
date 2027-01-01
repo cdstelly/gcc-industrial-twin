@@ -173,7 +173,7 @@ function buildSceneFromProfile(profile) {
   // Satellite aerial plane (exact EPSG:3857 1:1 conformal alignment)
   const texLoader = new THREE.TextureLoader();
   const activeGroup = siteGroup;
-  texLoader.load(`/api/plant/satellite-image?site=${encodeURIComponent(siteId)}&v=3857`, (tex) => {
+  texLoader.load(`/api/plant/satellite-image?site=${encodeURIComponent(siteId)}&v=3857-2`, (tex) => {
     if (activeGroup !== siteGroup) { tex.dispose(); return; }
     tex.colorSpace = THREE.SRGBColorSpace;
     satMesh = new THREE.Mesh(
@@ -2228,7 +2228,12 @@ async function exitGuidedTour(restoreNominal = false) {
   }
 }
 
+let isSwitchingSite = false;
+
 async function switchSite(siteId, preserveState = false) {
+  const siteSel = document.getElementById("site-selector");
+  isSwitchingSite = true;
+  if (siteSel) siteSel.disabled = true;
   try {
     // Close open site-specific modals before swapping
     document.getElementById("skid-modal").style.display = "none";
@@ -2236,12 +2241,16 @@ async function switchSite(siteId, preserveState = false) {
     state.activeFeedId = null;
     const res = await postJson("/api/sites/select", { site_id: siteId, preserve_state: !!preserveState }, "site_switch");
     state.profile = res.profile;
+    if (siteSel && res.profile?.site_id) siteSel.value = res.profile.site_id;
     applySiteUISchema(res.profile);
     buildSceneFromProfile(res.profile);
     renderTelemetry(res.state);
     layoutFloatingModals();
   } catch (err) {
-    console.error("Site switch failed:", err);
+    if (err?.name !== "AbortError") console.error("Site switch failed:", err);
+  } finally {
+    isSwitchingSite = false;
+    if (siteSel) siteSel.disabled = false;
   }
 }
 
@@ -2330,15 +2339,20 @@ async function boot() {
   const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
   ws.onmessage = (ev) => {
     try {
+      if (isSwitchingSite) return;
       const msg = JSON.parse(ev.data);
       if (state.profile && msg.site_id && msg.site_id !== state.profile.site_id) {
-        fetch("/api/plant/profile").then((r) => r.json()).then((prof) => {
-          state.profile = prof;
-          if (siteSel) siteSel.value = prof.site_id;
-          applySiteUISchema(prof);
-          buildSceneFromProfile(prof);
-          renderTelemetry(msg);
-        });
+        isSwitchingSite = true;
+        fetch("/api/plant/profile")
+          .then((r) => r.json())
+          .then((prof) => {
+            state.profile = prof;
+            if (siteSel) siteSel.value = prof.site_id;
+            applySiteUISchema(prof);
+            buildSceneFromProfile(prof);
+            renderTelemetry(msg);
+          })
+          .finally(() => { isSwitchingSite = false; });
       } else {
         renderTelemetry(msg);
       }

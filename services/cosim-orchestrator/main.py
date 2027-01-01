@@ -45,7 +45,24 @@ WARP_SPATIAL_URL = os.getenv("WARP_SPATIAL_URL", "http://warp-spatial:8091")
 OT_GATEWAY_URL = os.getenv("OT_GATEWAY_URL", "http://ot-gateway:8095")
 PHYSICSNEMO_URL = os.getenv("PHYSICSNEMO_URL", "").strip()
 CACHE_DIR = Path(os.getenv("CACHE_DIR", "/app/data_cache"))
+SEED_CACHE_DIR = Path(os.getenv("SEED_CACHE_DIR", "/app/data_cache_seed"))
 FMU_DIR = os.getenv("FMU_DIR", "/app/fmus")
+
+
+def _seed_cache_dir() -> None:
+    """Populate CACHE_DIR from bundled verified EPSG:3857 OSM/Esri seed files when missing."""
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    if not SEED_CACHE_DIR.is_dir():
+        return
+    import shutil
+    for src in SEED_CACHE_DIR.iterdir():
+        if src.is_file():
+            dst = CACHE_DIR / src.name
+            if not dst.exists() or dst.stat().st_size == 0:
+                try:
+                    shutil.copy2(src, dst)
+                except Exception:
+                    pass
 
 app = FastAPI(title="Gulf Coast Cyber — Industrial Co-Simulation Orchestrator", version="2.0.0")
 app.add_middleware(
@@ -101,6 +118,7 @@ class OrchestratorRuntime:
         return self.registry.active
 
     async def initialize(self):
+        _seed_cache_dir()
         await self.registry.ensure_initialized(self.registry.active_site_id, CACHE_DIR)
         await self.execute_step(sim_dt_s=1.0, commit=False)
         self._bg_task = asyncio.create_task(self._loop())
@@ -521,11 +539,22 @@ async def export_openusd():
 
 
 @app.get("/api/plant/satellite-image")
-async def satellite_image():
+async def satellite_image(site: Optional[str] = None):
     _touch()
+    target_site = rt.registry.get(site.strip()) if site else rt.site
+    if target_site is None:
+        raise HTTPException(status_code=404, detail=f"Unknown site_id '{site}'")
     try:
-        data, hit = await rt.site.fetch_satellite_tile(CACHE_DIR)
-        return Response(content=data, media_type="image/jpeg", headers={"X-GCC-Cache": "HIT" if hit else "MISS"})
+        data, hit = await target_site.fetch_satellite_tile(CACHE_DIR)
+        return Response(
+            content=data,
+            media_type="image/jpeg",
+            headers={
+                "X-GCC-Cache": "HIT" if hit else "MISS",
+                "X-GCC-Site": target_site.site_id,
+                "Cache-Control": "public, max-age=3600",
+            },
+        )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Satellite fetch failed: {exc}")
 
