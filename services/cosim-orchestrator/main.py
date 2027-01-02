@@ -9,7 +9,7 @@ Sabine Pass LNG Terminal) through one unified engine:
   - External physics solvers (`pandapipes`, `thermo`/`CoolProp`, `ht`, `fluids`, `FMPy`)
   - NVIDIA Warp 1.20 3D spatial plume & differentiable historian calibration (`warp-spatial`)
   - Bi-directional OT Gateway & Physics-Residual IDS (`ot-gateway`)
-  - Agentic LM Studio Plant Operations Copilot (`plant_chat.py`)
+  - Agentic Plant Operations AI (`plant_chat.py`)
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from pydantic import BaseModel, ConfigDict
 
 from core.ais_tracker import ais_tracker
 from core.live_signals import fetch_site_live_signals
+from core.purdue_sis import purdue_sis
 from core.site_base import SitePack
 from core.site_registry import SiteRegistry
 from cyber_lab import fetch_ot_ids_and_audit, set_ot_spoof
@@ -236,6 +237,16 @@ class OrchestratorRuntime:
             "live_signals_enabled": self.live_signals_enabled,
             "fmu": get_fmu_solver_settings(),
         }
+        payload["purdue_sis"] = purdue_sis.snapshot(self.site.site_id)
+        sis_alerts = purdue_sis.active_alerts(self.site.site_id)
+        if sis_alerts:
+            ids_b = (payload.get("cyber_lab") or {}).get("ids") or {}
+            merged = list(sis_alerts) + list(ids_b.get("alerts") or [])
+            ids_b["alerts"] = merged
+            ids_b["alert_count"] = len(merged)
+            ids_b["status"] = "ALERT"
+            ids_b["highest_severity"] = "CRITICAL" if any(a.get("severity") == "CRITICAL" for a in merged) else "HIGH"
+            payload.setdefault("cyber_lab", {})["ids"] = ids_b
         return payload
 
     async def get_site_snapshot(self, site_id: Optional[str] = None) -> tuple[SitePack, Dict[str, Any]]:
@@ -910,6 +921,11 @@ async def _execute_agentic_tool(name: str, args: Dict[str, Any]):
         }
         return res, actions, f"stepped +{step_hours:g}h ({', '.join(f'{k}={v}' for k, v in applied.items()) or 'baseline'})"
 
+    if name == "get_live_external_signals":
+        ls = st.get("live_signals") or {}
+        ais = ls.get("ais") or {}
+        return ls, actions, f"LIVE {ls.get('live_sources_ok', 0)}/{ls.get('live_sources_total', 4)} (AIS {ais.get('nearby_count', 0)} nearby)"
+
     if name == "get_cyber_ids_status":
         rt.last_cyber_ids = await fetch_ot_ids_and_audit()
         ids = rt.last_cyber_ids.get("ids") or {}
@@ -1126,6 +1142,7 @@ async def contain_cyber_drill(req: CyberContainRequest):
             rt.wind_override_dir_deg = None
             await rt.execute_step(1.0, commit=False)
     rt.active_cyber_drill = None
+    purdue_sis.reset(rt.site.site_id)
     await asyncio.sleep(0.75)
     rt.last_cyber_ids = await fetch_ot_ids_and_audit()
     payload = rt.build_state_payload()
@@ -1176,6 +1193,47 @@ async def plant_chat(req: ChatRequest):
 class SimSettingsPatch(BaseModel):
     live_signals_enabled: Optional[bool] = None
     fmu_modes: Optional[Dict[str, str]] = None
+
+
+class PurduePatch(BaseModel):
+    sis_keyswitch: Optional[str] = None
+    dmz_enforced: Optional[bool] = None
+
+
+@app.get("/api/cyber/purdue")
+async def get_purdue_status():
+    _touch()
+    return purdue_sis.snapshot(rt.site.site_id)
+
+
+@app.post("/api/cyber/purdue")
+async def update_purdue_status(req: PurduePatch):
+    _touch()
+    purdue_sis.update(site_id=rt.site.site_id, sis_keyswitch=req.sis_keyswitch, dmz_enforced=req.dmz_enforced)
+    payload = rt.build_state_payload()
+    if rt.ws_clients:
+        await rt._broadcast_ws(payload)
+    return payload
+
+
+@app.get("/api/cyber/soc-export")
+async def export_soc_telemetry(format: str = "json"):
+    _touch()
+    st = rt.build_state_payload()
+    ids_alerts = (st.get("cyber_lab") or {}).get("ids", {}).get("alerts") or []
+    ot_audit = (rt.last_cyber_ids.get("audit") or {}).get("events") or []
+    content, media_type, fname = purdue_sis.export_soc_bundle(
+        site_id=rt.site.site_id,
+        site_name=rt.site.site_name,
+        ids_alerts=ids_alerts,
+        ot_audit_events=ot_audit,
+        fmt=format,
+    )
+    return PlainTextResponse(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @app.get("/api/ais/vessels")

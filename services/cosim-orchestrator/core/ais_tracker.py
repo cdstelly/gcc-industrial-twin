@@ -30,6 +30,17 @@ USER_AGENT = "gcc-industrial-twin/1.2 (gulf-coast-cyber; open-source-digital-twi
 VESSEL_TTL_S = 1200.0  # Keep seen vessels for 20 min
 MAX_VESSELS = 350
 
+# Real Marine Berth / River Dock GPS coordinates per Gulf Coast facility for live AIS-to-Dock coupling
+SITE_BERTH_GPS: Dict[str, tuple[str, float, float]] = {
+    "motiva_port_arthur": ("PAD-1 Neches Terminal", 29.9185, -93.9285),
+    "sabine_pass_lng": ("BERTH-1/2 LNG Jetty", 29.7445, -93.8685),
+    "lake_charles_cracker": ("Calcasieu Ship Channel", 30.1850, -93.3180),
+    "exxon_baton_rouge": ("DOCK-XOM River Berth", 30.4815, -91.1932),
+    "basf_geismar": ("BARGE-DOCK Mile 184", 30.1945, -91.0165),
+    "shell_geismar": ("DOCK-SHELL Mile 183", 30.1795, -91.0052),
+    "st_james_crude_hub": ("DOCK-PLAINS / NuStar", 30.0090, -90.8580),
+}
+
 NAV_STATUS_LABELS: Dict[int, str] = {
     0: "Underway (Engine)",
     1: "At Anchor",
@@ -257,6 +268,24 @@ class GulfCoastAISTracker:
         tugs = sum(1 for x in nearby if "Tug" in x["ship_type"])
         moored = sum(1 for x in nearby if x["nav_status"] in ("Moored", "At Anchor") or x["sog_kn"] <= 0.3)
 
+        # Live AIS-to-Marine-Berth proximity coupling
+        berth_name, blat, blon = SITE_BERTH_GPS.get(site_id, ("Marine Berth", clat, clon))
+        at_berth = []
+        approaching = []
+        for x in nearby:
+            bd = _haversine_km(blat, blon, x["lat"], x["lon"])
+            if bd <= 2.5 and (x["sog_kn"] <= 3.0 or x["nav_status"] in ("Moored", "At Anchor", "Pushing Ahead / Towing")):
+                at_berth.append({**x, "berth_dist_km": round(bd, 2)})
+            elif bd <= 8.0 and x["sog_kn"] > 1.0:
+                approaching.append({**x, "berth_dist_km": round(bd, 2)})
+        at_berth.sort(key=lambda x: x["berth_dist_km"])
+        approaching.sort(key=lambda x: x["berth_dist_km"])
+        berth_status = (
+            f"VESSEL AT BERTH ({len(at_berth)})"
+            if at_berth
+            else (f"APPROACH ({len(approaching)})" if approaching else "BERTH OPEN")
+        )
+
         return {
             "live": self.connected or self.messages_received > 0,
             "connected": self.connected,
@@ -268,6 +297,10 @@ class GulfCoastAISTracker:
             "tankers_nearby": tankers,
             "tugs_nearby": tugs,
             "moored_count": moored,
+            "berth_name": berth_name,
+            "berth_status": berth_status,
+            "vessels_at_berth": at_berth[:5],
+            "approaching_berth": approaching[:5],
             "radius_km": radius_km,
             "messages_received": self.messages_received,
             "vessels": nearby[:24],

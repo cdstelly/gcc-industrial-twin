@@ -19,7 +19,9 @@ RUN mkdir -p /app/data_cache /app/fmus \
     && python /app/fmu_src/build_cracker_fmu.py /app/fmus/EthaneCrackerFurnace.fmu \
     && python /app/fmu_src/build_fccu_fmu.py /app/fmus/FCCURiserRegen.fmu \
     && python /app/fmu_src/build_c3mr_fmu.py /app/fmus/C3MRLiquefaction.fmu \
-    && python /app/fmu_src/build_shop_fmu.py /app/fmus/SHOPOligomerReactor.fmu
+    && python /app/fmu_src/build_shop_fmu.py /app/fmus/SHOPOligomerReactor.fmu \
+    && python /app/fmu_src/build_coker_fmu.py /app/fmus/DelayedCokerDrum.fmu \
+    && python /app/fmu_src/build_ldpe_fmu.py /app/fmus/LDPETubularReactor.fmu
 
 EXPOSE 8090
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8090"]

@@ -29,7 +29,7 @@ REGION="${GCP_REGION:-us-central1}"
 SERVICE_NAME="${CLOUDRUN_SERVICE:-gcc-industrial-twin}"
 AR_REPO="${AR_REPO:-gcc-industrial-twin}"
 TAG="${IMAGE_TAG:-$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo latest)}"
-GEMINI_MODEL="${GEMINI_MODEL:-gemini-2.5-flash}"
+GEMINI_MODEL="${GEMINI_MODEL:-gemini-flash-latest}"
 GEMINI_SECRET_NAME="${GEMINI_SECRET_NAME:-gcc-gemini-api-key}"
 USE_GPU="true"
 SKIP_BUILD="false"
@@ -102,7 +102,7 @@ elif gcloud secrets describe "$GEMINI_SECRET_NAME" --project="$PROJECT_ID" >/dev
                   name: ${GEMINI_SECRET_NAME}
                   key: latest"
 else
-  echo "==> [2b] No GEMINI_API_KEY provided (AI Copilot will use deterministic live telemetry; re-run with GEMINI_API_KEY=... anytime to enable Gemini)."
+  echo "==> [2b] No GEMINI_API_KEY provided (Plant Operations AI will use deterministic live telemetry; re-run with GEMINI_API_KEY=... anytime to enable Gemini)."
 fi
 
 if [ "$SKIP_BUILD" = "false" ]; then

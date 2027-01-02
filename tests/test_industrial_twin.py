@@ -336,7 +336,7 @@ def test_10_spatial_cameras_and_plant_chat():
     # 3b. Verify live agentic LM Studio tool-calling (if connected)
     chat_st = get_json(f"{BASE}/api/chat/status")
     if chat_st.get("connected") and chat_st.get("loaded_model"):
-        assert chat_st.get("agentic_tools", 0) == 16
+        assert chat_st.get("agentic_tools", 0) >= 17
         c_llm = post_json(
             f"{BASE}/api/chat",
             {"question": "Use the inspect_tank tool to inspect tank 42 and state its zone, fill %, and hydrostatic PSI.", "use_llm": True},
@@ -1049,6 +1049,7 @@ def test_24_openwaters_live_ais_marine_traffic():
     ais_site = get_json(f"{BASE}/api/ais/vessels?site_id=motiva_port_arthur")
     assert "Open Waters AIS" in ais_site["source"]
     assert "vessels" in ais_site and isinstance(ais_site["vessels"], list)
+    assert "berth_name" in ais_site and "berth_status" in ais_site
     ais_corr = get_json(f"{BASE}/api/ais/vessels?site_id=corridor")
     assert "total_vessels" in ais_corr and isinstance(ais_corr["vessels"], list)
     st = get_json(f"{BASE}/api/sim/state")
@@ -1056,6 +1057,67 @@ def test_24_openwaters_live_ais_marine_traffic():
     assert "ais" in st["live_signals"]
     fl = get_json(f"{BASE}/api/fleet/overview")
     assert "ais_corridor" in fl
+
+
+def test_25_purdue_sis_soc_export_and_8_native_c_fmus():
+    # 1. Verify all 8 compiled C FMUs are registered in /api/sim/settings
+    settings = get_json(f"{BASE}/api/sim/settings")
+    names = {c["name"] for c in settings["fmu"]["catalog"]}
+    assert len(names) == 8, f"Expected 8 compiled C FMUs, got {len(names)}: {sorted(names)}"
+    for expected in (
+        "VPS5HeaterCDU", "FCCURiserRegen", "C3MRLiquefaction", "EOReactorCSTR",
+        "SHOPOligomerReactor", "EthaneCrackerFurnace", "DelayedCokerDrum", "LDPETubularReactor",
+    ):
+        assert expected in names, f"Missing FMU {expected}"
+
+    # 2. Verify DelayedCokerDrum.fmu on ExxonMobil Baton Rouge (COKER-2) + algebraic toggle
+    sw_xom = post_json(f"{BASE}/api/sites/select", {"site_id": "exxon_baton_rouge"}, timeout=30)
+    cok = sw_xom["state"]["fmu"]["delayed_coker"]
+    assert cok["solver_mode"] == "native_fmu"
+    assert 35.0 <= cok["foam_height_pct"] <= 85.0
+    st_alg = post_json(f"{BASE}/api/sim/settings", {"fmu_modes": {"DelayedCokerDrum": "algebraic"}}, timeout=20)
+    assert st_alg["fmu"]["delayed_coker"]["solver_mode"] == "algebraic"
+    st_nat = post_json(f"{BASE}/api/sim/settings", {"fmu_modes": {"DelayedCokerDrum": "native_fmu"}}, timeout=20)
+    assert st_nat["fmu"]["delayed_coker"]["solver_mode"] == "native_fmu"
+
+    # 3. Verify LDPETubularReactor.fmu on Lake Charles Cracker (LDPE-1) + algebraic toggle
+    sw_lc = post_json(f"{BASE}/api/sites/select", {"site_id": "lake_charles_cracker"}, timeout=30)
+    ldpe = sw_lc["state"]["fmu"]["ldpe_tubular"]
+    assert ldpe["solver_mode"] == "native_fmu"
+    assert 2400.0 <= ldpe["reactor_press_bar"] <= 2800.0
+    assert 250.0 <= ldpe["peak_temp_c"] <= 320.0
+    st_la = post_json(f"{BASE}/api/sim/settings", {"fmu_modes": {"LDPETubularReactor": "algebraic"}}, timeout=20)
+    assert st_la["fmu"]["ldpe_tubular"]["solver_mode"] == "algebraic"
+    st_ln = post_json(f"{BASE}/api/sim/settings", {"fmu_modes": {"LDPETubularReactor": "native_fmu"}}, timeout=20)
+    assert st_ln["fmu"]["ldpe_tubular"]["solver_mode"] == "native_fmu"
+
+    # 4. Verify Purdue L1 SIS / L2 BPCS / L3.5 OT DMZ state, keyswitch alarms & JSON/CEF SOC export
+    post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"}, timeout=30)
+    post_json(f"{BASE}/api/cyber/purdue", {"sis_keyswitch": "RUN", "dmz_enforced": True})
+    p0 = get_json(f"{BASE}/api/cyber/purdue")
+    assert p0["sis_keyswitch"] == "RUN"
+    assert p0["dmz_enforced"] is True
+    assert "Triconex" in p0["stack"]["sis"]
+
+    p1 = post_json(f"{BASE}/api/cyber/purdue", {"sis_keyswitch": "PROGRAM", "dmz_enforced": False})
+    assert p1["purdue_sis"]["sis_keyswitch"] == "PROGRAM"
+    assert p1["purdue_sis"]["dmz_enforced"] is False
+    assert any("SIS" in a["id"] for a in p1["cyber_lab"]["ids"]["alerts"])
+
+    soc_json = get_json(f"{BASE}/api/cyber/soc-export?format=json")
+    assert soc_json["site_id"] == "motiva_port_arthur"
+    assert soc_json["purdue_sis"]["sis_keyswitch"] == "PROGRAM"
+    assert len(soc_json["purdue_events"]) >= 1
+
+    with urllib.request.urlopen(f"{BASE}/api/cyber/soc-export?format=cef", timeout=15) as cr:
+        cef_txt = cr.read().decode("utf-8")
+    assert "CEF:0|GulfCoastCyber|" in cef_txt
+
+    # Restore nominal Purdue L1 SIS state
+    p_ok = post_json(f"{BASE}/api/cyber/purdue", {"sis_keyswitch": "RUN", "dmz_enforced": True})
+    assert p_ok["purdue_sis"]["sis_keyswitch"] == "RUN"
+    assert p_ok["purdue_sis"]["dmz_enforced"] is True
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
 
 
 if __name__ == "__main__":
@@ -1084,6 +1146,7 @@ if __name__ == "__main__":
         test_22_live_external_signals_and_fmu_mode_settings,
         test_23_six_native_c_fmus_fccu_c3mr_shop_and_toggles,
         test_24_openwaters_live_ais_marine_traffic,
+        test_25_purdue_sis_soc_export_and_8_native_c_fmus,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)

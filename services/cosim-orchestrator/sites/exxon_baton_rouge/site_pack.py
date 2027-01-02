@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from core.site_base import SitePack
 from cyber_lab import send_modbus_coil, set_ot_spoof
-from fmu_runner import FCCURiserRegenFMURunner
+from fmu_runner import DelayedCokerFMURunner, FCCURiserRegenFMURunner
 from shared.usd_simready import build_simready_usda, summarize_simready_usda
 from sites.exxon_baton_rouge.site_data import (
     XOM_EDGES,
@@ -86,7 +86,9 @@ class ExxonBatonRougeSite(SitePack):
         self.plant: Optional[ExxonBatonRougeEngine] = None
         self.skids = ExxonSkidManager()
         self.fccu_fmu = FCCURiserRegenFMURunner(fmu_dir=fmu_dir)
+        self.coker_fmu = DelayedCokerFMURunner(fmu_dir=fmu_dir)
         self.last_fccu_fmu: Dict[str, Any] = {}
+        self.last_coker_fmu: Dict[str, Any] = {}
 
     async def initialize(self, cache_dir: Path) -> None:
         self.geo = await load_xom_geospatial(cache_dir)
@@ -119,7 +121,24 @@ class ExxonBatonRougeSite(SitePack):
             online="PCLA-3" not in self.plant.offline_units,
         )
         self.last_fccu_fmu = fccu_res.get("fccu_riser_regen") or {}
-        self.skids.step_all(self.plant.offline_units, self.plant.unit_flow_bpcd, fmu_p7, fmu_pcla3=self.last_fccu_fmu)
+        coker_res = self.coker_fmu.do_step(
+            current_time_s=sim_time_s,
+            dt_s=sim_dt_s,
+            resid_feed_kbpd=float(self.plant.unit_flow_bpcd.get("COKER-2", 127600.0)) / 1000.0,
+            furnace_cot_c=self.skids.coker2.furnace_cot_c,
+            antifoam_pct=self.skids.coker2.antifoam_pct,
+            foamover_fault=self.skids.coker2.foamover_fault,
+            ambient_temp_k=self.plant.ambient_temp_k,
+            online="COKER-2" not in self.plant.offline_units,
+        )
+        self.last_coker_fmu = coker_res.get("delayed_coker") or {}
+        self.skids.step_all(
+            self.plant.offline_units,
+            self.plant.unit_flow_bpcd,
+            fmu_p7,
+            fmu_pcla3=self.last_fccu_fmu,
+            fmu_coker2=self.last_coker_fmu,
+        )
 
         fcc_sum = (self.skids.last_snapshots.get("PCLA-3") or {}).get("summary") or {}
         cok_sum = (self.skids.last_snapshots.get("COKER-2") or {}).get("summary") or {}
@@ -154,6 +173,7 @@ class ExxonBatonRougeSite(SitePack):
         if self.plant:
             self.plant.reset()
         self.fccu_fmu.reset()
+        self.coker_fmu.reset()
         self.skids.reset_all()
 
     def apply_controls(self, patch: Dict[str, Any]) -> Dict[str, Any]:
@@ -208,6 +228,7 @@ class ExxonBatonRougeSite(SitePack):
                 "loaded_fmus": [
                     {"name": "VPS5HeaterCDU", "file": "VPS5HeaterCDU.fmu", "fmi_version": "2.0", "native_binary": True},
                     {"name": "FCCURiserRegen", "file": "FCCURiserRegen.fmu", "fmi_version": "2.0", "native_binary": True},
+                    {"name": "DelayedCokerDrum", "file": "DelayedCokerDrum.fmu", "fmi_version": "2.0", "native_binary": True},
                 ]
             },
         }
@@ -425,7 +446,7 @@ class ExxonBatonRougeSite(SitePack):
             base["utilities"] = {**base["utilities"], "flare_mscfh": round(bf + rel, 1)}
 
         base["unit_skids"] = self.skids.last_snapshots
-        base["fmu"] = {**(base.get("fmu") or {}), "fccu_riser_regen": self.last_fccu_fmu}
+        base["fmu"] = {**(base.get("fmu") or {}), "fccu_riser_regen": self.last_fccu_fmu, "delayed_coker": self.last_coker_fmu}
         base["vps5_skid"] = self.skids.last_snapshots.get("PSLA-7") or {}
         base["sensor_feeds"] = self._build_spatial_feeds(base)
         base["site_ids_alerts"] = self._evaluate_site_ids_alerts(base)

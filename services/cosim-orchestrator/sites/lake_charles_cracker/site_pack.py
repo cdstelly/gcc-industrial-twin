@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from core.site_base import SitePack
 from cyber_lab import send_modbus_coil, set_ot_spoof
-from fmu_runner import EthaneCrackerFMURunner
+from fmu_runner import EthaneCrackerFMURunner, LDPETubularFMURunner
 from shared.usd_simready import build_simready_usda, summarize_simready_usda
 from sites.lake_charles_cracker.olefins_engine import COOLPROP_OK, LakeCharlesOlefinsEngine, THERMO_OK
 from sites.lake_charles_cracker.olefins_skids import LakeCharlesSkidManager
@@ -97,8 +97,10 @@ class LakeCharlesCrackerSite(SitePack):
         self.edges = LC_EDGES
         self.plant: Optional[LakeCharlesOlefinsEngine] = None
         self.fmu = EthaneCrackerFMURunner(fmu_dir=fmu_dir)
+        self.ldpe_fmu = LDPETubularFMURunner(fmu_dir=fmu_dir)
         self.skids = LakeCharlesSkidManager()
         self.last_fmu: Dict[str, Any] = {}
+        self.last_ldpe_fmu: Dict[str, Any] = {}
 
     async def initialize(self, cache_dir: Path) -> None:
         self.geo = await load_lc_geospatial(cache_dir)
@@ -139,10 +141,23 @@ class LakeCharlesCrackerSite(SitePack):
             self.plant.step(sub_dt, fmu_ethylene_th=float(fmu_cr.get("ethylene_t_h", 176.0)))
 
         self.plant.unit_temp_k["CRACKER-FURN"] = float(fmu_cr.get("cot_c", 845.0)) + 273.15
+        ldpe_res = self.ldpe_fmu.do_step(
+            current_time_s=sim_time_s,
+            dt_s=max(0.0, sim_dt_s),
+            ethylene_feed_th=float(self.plant.unit_flow_th.get("LDPE-1", 48.0)),
+            hyper_press_sp_bar=2600.0,
+            peroxide_dose_pct=max(20.0, min(115.0, self.skids.ldpe.initiator_ppm * 1.25)),
+            jacket_cool_pct=92.0,
+            decomp_fault=self.skids.ldpe.decomp_active,
+            ambient_temp_k=self.plant.ambient_temp_k,
+            online="LDPE-1" not in self.plant.offline_units,
+        )
+        self.last_ldpe_fmu = ldpe_res.get("ldpe_tubular") or {}
         self.skids.step_all(
             offline_units=self.plant.offline_units,
             fmu_cr=fmu_cr,
             unit_flows_th=self.plant.unit_flow_th,
+            fmu_ldpe=self.last_ldpe_fmu,
         )
 
         ldpe_decomp = bool((self.skids.last_snapshots.get("LDPE-1") or {}).get("summary", {}).get("decomp_alarm", False))
@@ -182,6 +197,7 @@ class LakeCharlesCrackerSite(SitePack):
     def reset(self) -> None:
         assert self.plant is not None
         self.fmu.reset()
+        self.ldpe_fmu.reset()
         self.skids.reset_all()
         self.plant.reset_inventories()
 
@@ -260,7 +276,7 @@ class LakeCharlesCrackerSite(SitePack):
         return {
             "hydraulics": self.plant.last_network_summary if self.plant else {},
             "thermo": {"thermo_available": THERMO_OK, "coolprop_available": COOLPROP_OK, "model": "thermo Cryo Olefins EOS"},
-            "fmu": {"fmpy_version": self.fmu.fmpy_version, "loaded_fmus": self.fmu.loaded_fmus},
+            "fmu": {"fmpy_version": self.fmu.fmpy_version, "loaded_fmus": list(self.fmu.loaded_fmus) + list(self.ldpe_fmu.loaded_fmus)},
         }
 
     def get_ui_schema(self) -> Dict[str, Any]:
@@ -562,7 +578,7 @@ class LakeCharlesCrackerSite(SitePack):
                 "active_wind_dir_deg": wind_override_dir_deg if wind_override_dir_deg is not None else self.weather.get("wind_dir_deg", 160.0),
             },
             **snap,
-            "fmu": self.last_fmu,
+            "fmu": {**(self.last_fmu or {}), "ldpe_tubular": self.last_ldpe_fmu},
             "plume": plume,
             "physicsnemo": physicsnemo,
             "history": history,

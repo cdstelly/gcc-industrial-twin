@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Gulf Coast Cyber — Industrial Co-Sim Digital Twin</title>
-  <link rel="stylesheet" href="/styles.css?v=1.8" />
+  <link rel="stylesheet" href="/styles.css?v=1.9" />
 </head>
 <body>
   <div id="canvas-3d"></div>
@@ -16,7 +16,7 @@
     <div class="boot-card">
       <div class="boot-pulse"></div>
       <div class="boot-title">Waking Industrial Physics Solvers…</div>
-      <div class="boot-sub">NVIDIA Warp 1.20 · pandapipes · CoolProp · 6 Native C FMUs · 7 Gulf Coast Facilities</div>
+      <div class="boot-sub">NVIDIA Warp 1.20 · pandapipes · CoolProp · 8 Native C FMUs · 7 Gulf Coast Facilities</div>
     </div>
   </div>
   <div id="drawer-backdrop" class="drawer-backdrop" style="display:none;"></div>
@@ -45,7 +45,7 @@
       <button id="btn-clock-pop" class="clock-readout clock-pop-btn nowrap" title="Simulation clock & timescale controls">⏱ <span id="sim-clock-readout">0.00h · 60x</span> ▾</button>
       <button id="btn-toggle-tour" class="btn-tour nowrap" title="Launch 7-Chapter Guided Executive Demo Tour across all 7 Gulf Coast facilities">🎬 Tour</button>
       <button id="btn-toggle-skid" class="btn-accent nowrap" title="Open Tier-2 Unit Equipment Skids">⚙ Skids</button>
-      <button id="btn-toggle-chat" class="btn-accent nowrap" title="Open Agentic Plant Operations Copilot Chat">💬 Chat</button>
+      <button id="btn-toggle-chat" class="btn-accent nowrap" title="Open Agentic Plant Operations AI Chat">💬 Plant AI</button>
       <button id="btn-view-pop" class="btn-subtle nowrap" title="3D Layers, Cameras, Focus Mode & OpenUSD Export">👁 View ▾</button>
     </div>
   </header>
@@ -98,7 +98,7 @@
       <span id="ids-banner-msg" class="ellipsis">Physics-Residual IDS Alert</span>
     </div>
     <div class="ids-banner-actions">
-      <button id="btn-ids-triage" class="btn-accent btn-xs nowrap" title="Open Agentic Copilot and triage this incident">🤖 Triage</button>
+      <button id="btn-ids-triage" class="btn-accent btn-xs nowrap" title="Open Plant Operations AI and triage this incident">🤖 Triage</button>
       <button id="btn-ids-cam" class="btn-subtle btn-xs nowrap" title="Open cued camera feed">📷 Cam</button>
       <button id="btn-ids-contain" class="btn-subtle btn-xs nowrap" title="Contain attack and restore nominal state">✅ Contain</button>
     </div>
@@ -212,10 +212,34 @@
     </section>
 
     <section class="card" data-rtab="cyber" style="display:none;">
+      <div class="card-head-row">
+        <h3>🏛 Purdue L1 SIS / L2 BPCS / L3.5 DMZ</h3>
+        <span id="purdue-posture-pill" class="sev-pill sev-ok">HARDENED</span>
+      </div>
+      <div id="purdue-stack-meta" class="note-box" style="margin-bottom:6px;"></div>
+      <div class="purdue-ctrl-row">
+        <span class="purdue-lbl">L1 SIS Keyswitch:</span>
+        <div class="speed-group" id="sis-keyswitch-btns">
+          <button data-sis="RUN" class="active" title="Hardware locked — blocks unauthorized SIS overrides">🔒 RUN</button>
+          <button data-sis="PROGRAM" title="TRITON-class unlocked maintenance mode">⚠ PROG</button>
+          <button data-sis="BYPASS" title="Safety interlocks bypassed">🚨 BYPASS</button>
+        </div>
+      </div>
+      <div class="purdue-ctrl-row" style="margin-top:5px;">
+        <span class="purdue-lbl">L3.5 OT DMZ:</span>
+        <button id="btn-toggle-dmz" class="btn-subtle btn-xs active">🛡 ENFORCED</button>
+      </div>
+      <div class="drill-actions" style="margin-top:7px;">
+        <button id="btn-soc-json" class="btn-subtle nowrap" title="Download Zeek/ELK-ready OT SOC JSON bundle">⬇ SOC JSON</button>
+        <button id="btn-soc-cef" class="btn-subtle nowrap" title="Download ArcSight CEF / Syslog SIEM alert feed">⬇ SIEM CEF</button>
+      </div>
+    </section>
+
+    <section class="card" data-rtab="cyber" style="display:none;">
       <h3>🛡 OT Cyber-Physical Attack Lab</h3>
       <div class="drill-grid" id="cyber-drill-buttons"></div>
       <div class="drill-actions">
-        <button id="btn-cyber-triage" class="btn-accent nowrap">🤖 Triage with Copilot</button>
+        <button id="btn-cyber-triage" class="btn-accent nowrap">🤖 Triage with Plant AI</button>
         <button id="btn-cyber-contain" class="btn-subtle nowrap">✅ Contain & Restore</button>
       </div>
       <div id="cyber-active-note" class="note-box"></div>
@@ -271,7 +295,7 @@
         <div id="fleet-totals-pills" class="fleet-pills"></div>
       </div>
       <div class="fleet-head-actions">
-        <button id="btn-fleet-briefing" class="btn-accent btn-xs nowrap" title="Ask Agentic Copilot for an executive cross-site risk briefing">🤖 AI Fleet Briefing</button>
+        <button id="btn-fleet-briefing" class="btn-accent btn-xs nowrap" title="Ask Plant Operations AI for an executive cross-site risk briefing">🤖 AI Fleet Briefing</button>
         <button id="btn-fleet-reset" class="btn-subtle btn-xs nowrap" title="Restore all Gulf Coast facilities to nominal baseline">✅ Restore All Sites</button>
         <button id="btn-close-fleet" class="btn-subtle btn-xs" title="Close Fleet Command">✕</button>
       </div>
@@ -339,16 +363,16 @@
     <div id="cam-meta" class="cam-meta"></div>
   </div>
 
-  <!-- Conversational Plant Operations Copilot + MCP Drawer -->
+  <!-- Conversational Plant Operations AI + MCP Drawer -->
   <div id="chat-drawer" class="chat-drawer" style="display:none;">
     <div class="cam-head">
       <div class="cam-title-wrap">
         <div class="cam-title-row">
-          <span class="badge-ind nowrap">COPILOT</span>
-          <strong class="ellipsis">Plant Operations Chat</strong>
+          <span class="badge-ind nowrap">PLANT AI</span>
+          <strong class="ellipsis">Plant Operations AI</strong>
         </div>
         <div class="cam-sub ellipsis">
-          <span id="llm-status-badge" class="llm-status">Connecting Copilot…</span>
+          <span id="llm-status-badge" class="llm-status">Connecting Plant AI…</span>
         </div>
       </div>
       <div style="display:flex;gap:4px;flex-shrink:0;">
@@ -357,7 +381,7 @@
       </div>
     </div>
     <div id="chat-messages" class="chat-messages">
-      <div class="msg msg-bot"><div class="msg-md"><p class="md-p"><strong>Agentic Plant Copilot</strong> wired to 14 live solver tools. Ask about any tank, unit, <code>pandapipes</code> ΔP, Tier-2 equipment skid, OT audit, open any camera, or run a live <strong>what-if simulation</strong>.</p></div></div>
+      <div class="msg msg-bot"><div class="msg-md"><p class="md-p"><strong>Plant Operations AI</strong> wired to live physics, AIS &amp; ICS tools. Ask about any tank, unit, <code>pandapipes</code> ΔP, Tier-2 equipment skid, live AIS ships, NOAA/MISO feeds, Purdue SIS status, or run a live <strong>what-if simulation</strong>.</p></div></div>
     </div>
     <div class="chat-chips" id="chat-chips"></div>
     <form id="chat-form" class="chat-form">
@@ -374,6 +398,6 @@
     <button id="btn-mob-tour" class="mob-dock-btn mob-dock-tour">🎬 Tour</button>
   </nav>
 
-  <script type="module" src="/app.js?v=1.8"></script>
+  <script type="module" src="/app.js?v=1.9"></script>
 </body>
 </html>

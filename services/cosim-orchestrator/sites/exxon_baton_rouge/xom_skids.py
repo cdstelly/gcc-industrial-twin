@@ -254,16 +254,26 @@ class Coker2Skid:
         self.furnace_cot_c: float = 496.0
         self.foamover_fault: bool = False
 
-    def step(self, online: bool, coker_bpcd: float) -> Dict[str, Any]:
-        foam_pct = round(58.0 + max(0.0, 80.0 - self.antifoam_pct) * 0.45 + (34.0 if self.foamover_fault else 0.0), 1)
-        foam_alarm = foam_pct >= 88.0
-        relief = round(74.0 if foam_alarm else 0.0, 1)
+    def step(self, online: bool, coker_bpcd: float, fmu_out: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if fmu_out:
+            foam_pct = round(float(fmu_out.get("foam_height_pct", 58.0)), 1)
+            foam_alarm = bool(fmu_out.get("foamover_alarm", foam_pct >= 88.0))
+            relief = round(float(fmu_out.get("blowdown_relief_mscfh", 0.0)), 1)
+            coke_bed = round(float(fmu_out.get("drum_coke_level_pct", 52.0)), 1)
+            lcgo_pct = round(float(fmu_out.get("gasoil_yield_pct", 62.0)), 1)
+            fmu_mode = fmu_out.get("mode", "Compiled C DelayedCokerDrum.fmu")
+        else:
+            foam_pct = round(58.0 + max(0.0, 80.0 - self.antifoam_pct) * 0.45 + (34.0 if self.foamover_fault else 0.0), 1)
+            foam_alarm = foam_pct >= 88.0
+            relief = round(74.0 if foam_alarm else 0.0, 1)
+            coke_bed, lcgo_pct = 52.0, 62.0
+            fmu_mode = "Coke Drum Foam Hydraulics"
 
         eq: List[Dict[str, Any]] = [
             {"tag": "P-201", "name": "Vacuum Resid Charge Pump", "dexpi_class": "Pump", "status": "RUN" if online else "STOP", "primary": f"{coker_bpcd / 1000:.0f}k BPCD", "alarm": False, "alarm_reason": "", "metrics": {"bpcd": round(coker_bpcd, 0)}},
             {"tag": "H-201", "name": "Delayed Coker Heater", "dexpi_class": "Furnace", "status": "HI-COT" if self.furnace_cot_c > 508 else "RUN", "primary": f"COT {self.furnace_cot_c:.0f}°C", "alarm": self.furnace_cot_c > 508, "alarm_reason": "Coker furnace coil outlet > 508°C" if self.furnace_cot_c > 508 else "", "metrics": {"cot_c": round(self.furnace_cot_c, 1)}},
             {"tag": "SWV-201", "name": "4-Way Drum Switch Valve", "dexpi_class": "Valve", "status": "RUN", "primary": "To D-201A", "alarm": False, "alarm_reason": "", "metrics": {"active_drum": "D-201A"}},
-            {"tag": "D-201A", "name": "Coke Drum A (Coking)", "dexpi_class": "Vessel", "status": "FOAMOVER!" if foam_alarm else "RUN", "primary": f"Foam {foam_pct}%", "alarm": foam_alarm, "alarm_reason": f"Coke Drum D-201A foamover ({foam_pct}% >= 88%)!" if foam_alarm else "", "metrics": {"foam_pct": foam_pct, "trip_pct": 88.0}},
+            {"tag": "D-201A", "name": "Coke Drum A (C FMU)", "dexpi_class": "Vessel", "status": "FOAMOVER!" if foam_alarm else "RUN", "primary": f"Foam {foam_pct}% · Bed {coke_bed}%", "alarm": foam_alarm, "alarm_reason": f"Coke Drum D-201A foamover ({foam_pct}% >= 88%)!" if foam_alarm else "", "metrics": {"foam_pct": foam_pct, "bed_pct": coke_bed, "trip_pct": 88.0, "lcgo_yield_pct": lcgo_pct, "solver": fmu_mode}},
             {"tag": "D-201B", "name": "Coke Drum B (Decoking)", "dexpi_class": "Vessel", "status": "RUN", "primary": "Quench/Cut", "alarm": False, "alarm_reason": "", "metrics": {"cycle": "Quench/Cut"}},
             {"tag": "LT-201", "name": "Neutron Foam Level Radar", "dexpi_class": "Sensor", "status": "HI-HI!" if foam_alarm else "RUN", "primary": f"{foam_pct}% Lvl", "alarm": foam_alarm, "alarm_reason": f"Neutron foam radar alarm ({foam_pct}%)" if foam_alarm else "", "metrics": {"level_pct": foam_pct}},
             {"tag": "FV-202", "name": "Silicone Antifoam Injection", "dexpi_class": "ControlValve", "status": "STARVED!" if self.antifoam_pct < 30 else "RUN", "primary": f"Dose {self.antifoam_pct:.0f}%", "alarm": self.antifoam_pct < 30, "alarm_reason": f"Silicone antifoam injection cut to {self.antifoam_pct:.0f}%!" if self.antifoam_pct < 30 else "", "metrics": {"dose_pct": round(self.antifoam_pct, 1)}},
@@ -296,7 +306,7 @@ class Coker2Skid:
             "short_name": "COKER-2",
             "skid_name": "COKER-2 — 127.6k BPD Delayed Coker & Foam Radar Skid (10 Assets)",
             "default_tag": "D-201A",
-            "libraries": {"hydraulics": "Coke Drum Foam Hydraulics", "dosing": "Silicone Antifoam", "relief": "Blowdown Flare"},
+            "libraries": {"hydraulics": fmu_mode, "dosing": "Silicone Antifoam", "relief": "Blowdown Flare"},
             "summary": {
                 "asset_count": len(eq),
                 "alarm_count": len(alarms),
@@ -346,11 +356,18 @@ class ExxonSkidManager:
         self.pcla3.reset()
         self.coker2.reset()
 
-    def step_all(self, offline_units: Set[str], unit_flows_bpcd: Dict[str, float], fmu_psla7: Dict[str, Any], fmu_pcla3: Optional[Dict[str, Any]] = None):
+    def step_all(
+        self,
+        offline_units: Set[str],
+        unit_flows_bpcd: Dict[str, float],
+        fmu_psla7: Dict[str, Any],
+        fmu_pcla3: Optional[Dict[str, Any]] = None,
+        fmu_coker2: Optional[Dict[str, Any]] = None,
+    ):
         self.last_snapshots = {
             "PSLA-7": self.psla7.step("PSLA-7" not in offline_units, fmu_psla7),
             "PCLA-3": self.pcla3.step("PCLA-3" not in offline_units, float(unit_flows_bpcd.get("PCLA-3", 136000.0)), fmu_out=fmu_pcla3),
-            "COKER-2": self.coker2.step("COKER-2" not in offline_units, float(unit_flows_bpcd.get("COKER-2", 127000.0))),
+            "COKER-2": self.coker2.step("COKER-2" not in offline_units, float(unit_flows_bpcd.get("COKER-2", 127000.0)), fmu_out=fmu_coker2),
         }
 
     def total_relief_flare_mscfh(self) -> float:

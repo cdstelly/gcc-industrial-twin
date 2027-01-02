@@ -7,7 +7,7 @@ Tier-2 Olefins Equipment Skids for Sasol Lake Charles Ethane Cracker (3 Skids ·
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 from fluids.control_valve import Cv_char_equal_percentage
 from ht.hx import effectiveness_from_NTU
@@ -229,17 +229,27 @@ class LDPEHyperSkid:
         self.pv1601_pos_pct: float = 64.0
         self.decomp_active: bool = False
 
-    def step(self, *, online: bool, rate_th: float) -> Dict[str, Any]:
+    def step(self, *, online: bool, rate_th: float, fmu_ldpe: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         pv_cv = round(_isa_cv(self.pv1601_pos_pct, 320.0), 1)
-        temp_c = round(275.0 + max(0.0, (self.initiator_ppm - 42.0) * 1.4) + (95.0 if self.decomp_active else 0.0), 1) if online else 30.0
-        press_bar = round(2600.0 + (540.0 if self.decomp_active else 0.0), 0) if online else 20.0
-        decomp_alarm = online and (self.decomp_active or temp_c >= 325.0)
-        relief_mscfh = round(160.0 if decomp_alarm else 0.0, 1)
+        if fmu_ldpe:
+            temp_c = round(float(fmu_ldpe.get("peak_temp_c", 282.0)), 1)
+            press_bar = round(float(fmu_ldpe.get("reactor_press_bar", 2600.0)), 0)
+            decomp_alarm = bool(fmu_ldpe.get("decomp_alarm", False)) or (online and self.decomp_active)
+            relief_mscfh = round(float(fmu_ldpe.get("decomp_relief_mscfh", 0.0)), 1)
+            conv_pct = round(float(fmu_ldpe.get("conversion_pct", 31.5)), 1)
+            fmu_mode = fmu_ldpe.get("mode", "Compiled C LDPETubularReactor.fmu")
+        else:
+            temp_c = round(275.0 + max(0.0, (self.initiator_ppm - 42.0) * 1.4) + (95.0 if self.decomp_active else 0.0), 1) if online else 30.0
+            press_bar = round(2600.0 + (540.0 if self.decomp_active else 0.0), 0) if online else 20.0
+            decomp_alarm = online and (self.decomp_active or temp_c >= 325.0)
+            relief_mscfh = round(160.0 if decomp_alarm else 0.0, 1)
+            conv_pct = 31.5
+            fmu_mode = "2,600-bar LDPE Decomp Protection"
 
         eq: List[Dict[str, Any]] = [
             {"tag": "K-1601", "name": "2,600-Bar Hyper-Compressor", "dexpi_class": "Compressor", "status": "HIGH P" if decomp_alarm else ("RUN" if online else "STOP"), "primary": f"{press_bar:,.0f} bar · 22 MW", "alarm": decomp_alarm, "alarm_reason": f"Hyper-compressor discharge hit {press_bar:,.0f} bar during LDPE decomp!" if decomp_alarm else "", "metrics": {"press_bar": press_bar}},
             {"tag": "P-1601", "name": "Peroxide Initiator Dosing Pump", "dexpi_class": "Pump", "status": "OVERDOSE" if self.initiator_ppm >= 75 else "RUN", "primary": f"{self.initiator_ppm:.0f} ppm Peroxide", "alarm": self.initiator_ppm >= 75, "alarm_reason": f"Excess peroxide initiator ({self.initiator_ppm:.0f} ppm) triggering exothermic decomposition!" if self.initiator_ppm >= 75 else "", "metrics": {"initiator_ppm": self.initiator_ppm}},
-            {"tag": "R-1601", "name": "High-Pressure Tubular LDPE Reactor", "dexpi_class": "Reactor", "status": "DECOMP!" if decomp_alarm else ("RUN" if online else "IDLE"), "primary": f"{temp_c}°C · {press_bar:,.0f} bar", "alarm": decomp_alarm, "alarm_reason": f"ETHYLENE DECOMPOSITION EVENT: R-1601 spiked to {temp_c}°C / {press_bar:,.0f} bar!" if decomp_alarm else "", "metrics": {"temp_c": temp_c, "press_bar": press_bar}},
+            {"tag": "R-1601", "name": "High-Pressure Tubular LDPE Reactor (C FMU)", "dexpi_class": "Reactor", "status": "DECOMP!" if decomp_alarm else ("RUN" if online else "IDLE"), "primary": f"{temp_c}°C · {press_bar:,.0f} bar", "alarm": decomp_alarm, "alarm_reason": f"ETHYLENE DECOMPOSITION EVENT: R-1601 spiked to {temp_c}°C / {press_bar:,.0f} bar!" if decomp_alarm else "", "metrics": {"temp_c": temp_c, "press_bar": press_bar, "conversion_pct": conv_pct, "solver": fmu_mode}},
             {"tag": "V-1601", "name": "High-Pressure Product Separator", "dexpi_class": "Vessel", "status": "RUN" if online else "IDLE", "primary": "280 bar Recycle", "alarm": False, "alarm_reason": "", "metrics": {"press_bar": 280.0}},
             {"tag": "PV-1601", "name": "Reactor Pressure Let-Down Valve", "dexpi_class": "ControlValve", "status": "OPEN", "primary": f"{self.pv1601_pos_pct:.0f}% · Cv {pv_cv}", "alarm": False, "alarm_reason": "", "metrics": {"pos_pct": self.pv1601_pos_pct, "isa75_cv": pv_cv}},
             {"tag": "V-1602", "name": "Low-Pressure Polymer Separator", "dexpi_class": "Vessel", "status": "RUN" if online else "IDLE", "primary": "2.4 bar Melt", "alarm": False, "alarm_reason": "", "metrics": {"press_bar": 2.4}},
@@ -254,7 +264,7 @@ class LDPEHyperSkid:
             "short_name": "LDPE-1 (2600b)",
             "skid_name": "LDPE-1 2,600-Bar High-Pressure Tubular Reactor Skid (10 Assets)",
             "default_tag": "R-1601",
-            "libraries": {"valves": "fluids ISA-75.01", "safety": "2,600-bar LDPE Decomp Protection"},
+            "libraries": {"valves": "fluids ISA-75.01", "reactor_ode": fmu_mode},
             "summary": {
                 "asset_count": len(eq),
                 "alarm_count": len(alarms),
@@ -316,11 +326,18 @@ class LakeCharlesSkidManager:
         self.splitter.reset()
         self.ldpe.reset()
 
-    def step_all(self, *, offline_units: Set[str], fmu_cr: Dict[str, Any], unit_flows_th: Dict[str, float]) -> Dict[str, Dict[str, Any]]:
+    def step_all(
+        self,
+        *,
+        offline_units: Set[str],
+        fmu_cr: Dict[str, Any],
+        unit_flows_th: Dict[str, float],
+        fmu_ldpe: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
         self.last_snapshots = {
             "CRACKER-FURN": self.furnace.step(online="CRACKER-FURN" not in offline_units, fmu_cr=fmu_cr),
             "C2-SPLITTER": self.splitter.step(online="C2-SPLITTER" not in offline_units, eth_th=float(fmu_cr.get("ethylene_t_h", 176.0))),
-            "LDPE-1": self.ldpe.step(online="LDPE-1" not in offline_units, rate_th=float(unit_flows_th.get("LDPE-1", 48.0))),
+            "LDPE-1": self.ldpe.step(online="LDPE-1" not in offline_units, rate_th=float(unit_flows_th.get("LDPE-1", 48.0)), fmu_ldpe=fmu_ldpe),
         }
         return self.last_snapshots
 

@@ -43,6 +43,14 @@ FMU_REGISTRY_META: Dict[str, Dict[str, str]] = {
         "label": "Ethane Pyrolysis Furnace (CRACKER-FURN)",
         "sites": "Lake Charles Cracker",
     },
+    "DelayedCokerDrum": {
+        "label": "Delayed Coker Drum & Foam (COKER-2)",
+        "sites": "Exxon Baton Rouge",
+    },
+    "LDPETubularReactor": {
+        "label": "2,600-Bar LDPE Tubular Reactor (LDPE-1)",
+        "sites": "Lake Charles Cracker",
+    },
 }
 FMU_SOLVER_MODES: Dict[str, str] = {k: "native_fmu" for k in FMU_REGISTRY_META}
 FMU_LAST_TIMING_US: Dict[str, float] = {k: 0.0 for k in FMU_REGISTRY_META}
@@ -89,7 +97,7 @@ class FMIUnitRunner:
         for fmu_path in sorted(self.fmu_dir.glob("*.fmu")):
             try:
                 md = read_model_description(str(fmu_path))
-                if md.modelName in ("EOReactorCSTR", "EthaneCrackerFurnace", "FCCURiserRegen", "C3MRLiquefaction", "SHOPOligomerReactor"):
+                if md.modelName in ("EOReactorCSTR", "EthaneCrackerFurnace", "FCCURiserRegen", "C3MRLiquefaction", "SHOPOligomerReactor", "DelayedCokerDrum", "LDPETubularReactor"):
                     continue
                 unzipdir = extract(str(fmu_path))
                 if md.coSimulation is None:
@@ -913,3 +921,223 @@ class SHOPOligomerFMURunner:
             "exotherm_alarm": float(rx_c) >= 135.0 or float(rx_p) >= 128.0,
         }
         return {"fmpy_version": self.fmpy_version, "native_fmus": self.loaded_fmus, "shop_oligomer": out}
+
+
+class DelayedCokerFMURunner:
+    """Dedicated native FMI 2.0 runner for `DelayedCokerDrum.fmu` (Exxon Baton Rouge COKER-2)."""
+
+    def __init__(self, fmu_dir: str = "/app/fmus"):
+        self.fmu_dir = Path(fmu_dir)
+        self.fmpy_version = getattr(fmpy, "__version__", "0.3.x")
+        self.loaded_fmus: List[Dict[str, Any]] = []
+        self._slave: Optional[FMU2Slave] = None
+        self._vrs: Dict[str, int] = {}
+        self._discover()
+
+    def _discover(self):
+        fmu_path = self.fmu_dir / "DelayedCokerDrum.fmu"
+        if not fmu_path.exists():
+            return
+        try:
+            md = read_model_description(str(fmu_path))
+            unzipdir = extract(str(fmu_path))
+            slave = FMU2Slave(
+                guid=md.guid, unzipDirectory=unzipdir, modelIdentifier=md.coSimulation.modelIdentifier, instanceName="DelayedCokerDrum"
+            )
+            slave.instantiate()
+            slave.setupExperiment(startTime=0.0)
+            slave.enterInitializationMode()
+            slave.exitInitializationMode()
+            self._vrs = {v.name: v.valueReference for v in md.modelVariables}
+            self._slave = slave
+            self.loaded_fmus.append({"name": md.modelName, "file": fmu_path.name, "fmi_version": md.fmiVersion, "variables": len(self._vrs), "native_binary": True})
+        except Exception as exc:
+            self.loaded_fmus.append({"file": fmu_path.name, "error": str(exc), "native_binary": False})
+
+    def reset(self):
+        if self._slave is not None:
+            try:
+                self._slave.reset()
+                self._slave.setupExperiment(startTime=0.0)
+                self._slave.enterInitializationMode()
+                self._slave.exitInitializationMode()
+            except Exception:
+                pass
+
+    def do_step(
+        self,
+        *,
+        current_time_s: float,
+        dt_s: float,
+        resid_feed_kbpd: float,
+        furnace_cot_c: float,
+        antifoam_pct: float,
+        drum_press_bar: float = 2.4,
+        foamover_fault: bool = False,
+        ambient_temp_k: float = 299.0,
+        online: bool = True,
+    ) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        use_alg = FMU_SOLVER_MODES.get("DelayedCokerDrum", "native_fmu") == "algebraic"
+        if use_alg or self._slave is None:
+            if not online:
+                bed, foam, ovhd, lcgo, coke, rel = 52.0, 20.0, ambient_temp_k - 273.15, 0.0, 0.0, 0.0
+            else:
+                bed = max(35.0, min(78.0, 52.0 + (float(resid_feed_kbpd) / 127.6 - 1.0) * 14.0))
+                foam = min(99.5, max(30.0, bed + 6.0 + max(0.0, 80.0 - float(antifoam_pct)) * 0.45 + max(0.0, float(furnace_cot_c) - 500.0) * 0.95 + (34.0 if foamover_fault else 0.0)))
+                ovhd = float(furnace_cot_c) - 58.0 + (float(drum_press_bar) - 2.4) * 4.5
+                coke = max(20.0, min(34.0, 26.5 + (float(drum_press_bar) - 2.4) * 2.2 - (float(furnace_cot_c) - 496.0) * 0.15))
+                lcgo = max(50.0, min(68.0, 62.0 - (coke - 26.5) * 0.85))
+                rel = min(160.0, (foam - 84.0) * 7.5 + (42.0 if foamover_fault else 0.0)) if foam >= 88.0 else 0.0
+            solve_us = (time.perf_counter() - t0) * 1e6
+            FMU_LAST_TIMING_US["DelayedCokerDrum"] = solve_us
+            out = {
+                "mode": "fast-algebraic (FMU bypassed)" if use_alg else "fallback",
+                "solver_mode": "algebraic",
+                "solve_us": round(solve_us, 1),
+                "online": online,
+                "drum_coke_level_pct": round(bed, 1),
+                "foam_height_pct": round(foam, 1),
+                "overhead_vapor_c": round(ovhd, 1),
+                "gasoil_yield_pct": round(lcgo, 1),
+                "coke_yield_pct": round(coke, 1),
+                "blowdown_relief_mscfh": round(rel, 1),
+                "foamover_alarm": online and foam >= 88.0,
+            }
+            return {"fmpy_version": self.fmpy_version, "native_fmus": self.loaded_fmus, "delayed_coker": out}
+
+        vrs = self._vrs
+        self._slave.setReal(
+            [vrs["resid_feed_kbpd"], vrs["furnace_cot_c"], vrs["antifoam_pct"], vrs["drum_press_bar"], vrs["foamover_fault_flag"], vrs["ambient_temp_k"], vrs["online_flag"]],
+            [float(resid_feed_kbpd), float(furnace_cot_c), float(antifoam_pct), float(drum_press_bar), 1.0 if foamover_fault else 0.0, float(ambient_temp_k), 1.0 if online else 0.0],
+        )
+        self._slave.doStep(currentCommunicationPoint=float(current_time_s), communicationStepSize=float(max(0.0, dt_s)))
+        bed, foam, ovhd, lcgo, coke, rel = self._slave.getReal(
+            [vrs["drum_coke_level_pct"], vrs["foam_height_pct"], vrs["overhead_vapor_c"], vrs["gasoil_yield_pct"], vrs["coke_yield_pct"], vrs["blowdown_relief_mscfh"]]
+        )
+        solve_us = (time.perf_counter() - t0) * 1e6
+        FMU_LAST_TIMING_US["DelayedCokerDrum"] = solve_us
+        out = {
+            "mode": "native-fmi2-fmu (DelayedCokerDrum.fmu)",
+            "solver_mode": "native_fmu",
+            "solve_us": round(solve_us, 1),
+            "online": online,
+            "drum_coke_level_pct": round(float(bed), 1),
+            "foam_height_pct": round(float(foam), 1),
+            "overhead_vapor_c": round(float(ovhd), 1),
+            "gasoil_yield_pct": round(float(lcgo), 1),
+            "coke_yield_pct": round(float(coke), 1),
+            "blowdown_relief_mscfh": round(float(rel), 1),
+            "foamover_alarm": online and float(foam) >= 88.0,
+        }
+        return {"fmpy_version": self.fmpy_version, "native_fmus": self.loaded_fmus, "delayed_coker": out}
+
+
+class LDPETubularFMURunner:
+    """Dedicated native FMI 2.0 runner for `LDPETubularReactor.fmu` (Lake Charles LDPE-1)."""
+
+    def __init__(self, fmu_dir: str = "/app/fmus"):
+        self.fmu_dir = Path(fmu_dir)
+        self.fmpy_version = getattr(fmpy, "__version__", "0.3.x")
+        self.loaded_fmus: List[Dict[str, Any]] = []
+        self._slave: Optional[FMU2Slave] = None
+        self._vrs: Dict[str, int] = {}
+        self._discover()
+
+    def _discover(self):
+        fmu_path = self.fmu_dir / "LDPETubularReactor.fmu"
+        if not fmu_path.exists():
+            return
+        try:
+            md = read_model_description(str(fmu_path))
+            unzipdir = extract(str(fmu_path))
+            slave = FMU2Slave(
+                guid=md.guid, unzipDirectory=unzipdir, modelIdentifier=md.coSimulation.modelIdentifier, instanceName="LDPETubularReactor"
+            )
+            slave.instantiate()
+            slave.setupExperiment(startTime=0.0)
+            slave.enterInitializationMode()
+            slave.exitInitializationMode()
+            self._vrs = {v.name: v.valueReference for v in md.modelVariables}
+            self._slave = slave
+            self.loaded_fmus.append({"name": md.modelName, "file": fmu_path.name, "fmi_version": md.fmiVersion, "variables": len(self._vrs), "native_binary": True})
+        except Exception as exc:
+            self.loaded_fmus.append({"file": fmu_path.name, "error": str(exc), "native_binary": False})
+
+    def reset(self):
+        if self._slave is not None:
+            try:
+                self._slave.reset()
+                self._slave.setupExperiment(startTime=0.0)
+                self._slave.enterInitializationMode()
+                self._slave.exitInitializationMode()
+            except Exception:
+                pass
+
+    def do_step(
+        self,
+        *,
+        current_time_s: float,
+        dt_s: float,
+        ethylene_feed_th: float,
+        hyper_press_sp_bar: float = 2600.0,
+        peroxide_dose_pct: float = 55.0,
+        jacket_cool_pct: float = 92.0,
+        decomp_fault: bool = False,
+        ambient_temp_k: float = 297.0,
+        online: bool = True,
+    ) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        use_alg = FMU_SOLVER_MODES.get("LDPETubularReactor", "native_fmu") == "algebraic"
+        if use_alg or self._slave is None:
+            if not online:
+                t_pk, p_bar, conv, prod, burst, rel = ambient_temp_k - 273.15, 250.0, 0.0, 0.0, 0.0, 0.0
+            else:
+                t_pk = 282.0 + (float(peroxide_dose_pct) - 55.0) * 1.15 + max(0.0, 92.0 - float(jacket_cool_pct)) * 0.95 + (75.0 if decomp_fault else 0.0)
+                p_bar = float(hyper_press_sp_bar) + max(0.0, t_pk - 310.0) * 12.5 + (420.0 if decomp_fault else 0.0)
+                conv = max(12.0, min(42.0, 31.5 + (float(hyper_press_sp_bar) - 2600.0) * 0.008 + (float(peroxide_dose_pct) - 55.0) * 0.12))
+                prod = float(ethylene_feed_th) * max(0.2, min(1.15, conv / 31.5)) * 0.97
+                burst = 1.0 if (p_bar >= 3100.0 or t_pk >= 330.0) else 0.0
+                rel = min(320.0, 95.0 + max(0.0, p_bar - 3100.0) * 0.35 + max(0.0, t_pk - 330.0) * 1.8) if burst > 0.5 else 0.0
+            solve_us = (time.perf_counter() - t0) * 1e6
+            FMU_LAST_TIMING_US["LDPETubularReactor"] = solve_us
+            out = {
+                "mode": "fast-algebraic (FMU bypassed)" if use_alg else "fallback",
+                "solver_mode": "algebraic",
+                "solve_us": round(solve_us, 1),
+                "online": online,
+                "peak_temp_c": round(t_pk, 1),
+                "reactor_press_bar": round(p_bar, 0),
+                "conversion_pct": round(conv, 1),
+                "ldpe_prod_th": round(prod, 1),
+                "rd601_burst": burst >= 0.5,
+                "decomp_relief_mscfh": round(rel, 1),
+                "decomp_alarm": online and (burst >= 0.5 or t_pk >= 330.0),
+            }
+            return {"fmpy_version": self.fmpy_version, "native_fmus": self.loaded_fmus, "ldpe_tubular": out}
+
+        vrs = self._vrs
+        self._slave.setReal(
+            [vrs["ethylene_feed_th"], vrs["hyper_press_sp_bar"], vrs["peroxide_dose_pct"], vrs["jacket_cool_pct"], vrs["decomp_fault_flag"], vrs["ambient_temp_k"], vrs["online_flag"]],
+            [float(ethylene_feed_th), float(hyper_press_sp_bar), float(peroxide_dose_pct), float(jacket_cool_pct), 1.0 if decomp_fault else 0.0, float(ambient_temp_k), 1.0 if online else 0.0],
+        )
+        self._slave.doStep(currentCommunicationPoint=float(current_time_s), communicationStepSize=float(max(0.0, dt_s)))
+        t_pk, p_bar, conv, prod, burst, rel = self._slave.getReal(
+            [vrs["peak_temp_c"], vrs["reactor_press_bar"], vrs["conversion_pct"], vrs["ldpe_prod_th"], vrs["rd601_burst_flag"], vrs["decomp_relief_mscfh"]]
+        )
+        solve_us = (time.perf_counter() - t0) * 1e6
+        FMU_LAST_TIMING_US["LDPETubularReactor"] = solve_us
+        out = {
+            "mode": "native-fmi2-fmu (LDPETubularReactor.fmu)",
+            "solver_mode": "native_fmu",
+            "solve_us": round(solve_us, 1),
+            "online": online,
+            "peak_temp_c": round(float(t_pk), 1),
+            "reactor_press_bar": round(float(p_bar), 0),
+            "conversion_pct": round(float(conv), 1),
+            "ldpe_prod_th": round(float(prod), 1),
+            "rd601_burst": float(burst) >= 0.5,
+            "decomp_relief_mscfh": round(float(rel), 1),
+            "decomp_alarm": online and (float(burst) >= 0.5 or float(t_pk) >= 330.0),
+        }
+        return {"fmpy_version": self.fmpy_version, "native_fmus": self.loaded_fmus, "ldpe_tubular": out}

@@ -32,6 +32,7 @@ let clickableShips = [];
 let unitMeshes = {};
 let skidHalos = {};
 let clickableUnits = [];
+let flareFlames = [];
 let camAnimFrame = 0;
 let sendChatQuestionGlobal = () => {};
 let fleetPollTimer = null;
@@ -137,6 +138,13 @@ function init3D() {
       const isAlarm = b.userData.alarm;
       b.scale.setScalar(isAlarm ? pulse * 1.25 : 1.0);
     }
+    // Live animated flare tip flame intensity driven by utilities.flare_mscfh
+    const flRate = Number(state.live?.utilities?.flare_mscfh ?? 15);
+    const flBoost = Math.min(2.8, Math.max(0.55, 0.55 + flRate / 45.0));
+    const flicker = 1.0 + Math.sin(camAnimFrame * 0.27) * 0.14 + Math.cos(camAnimFrame * 0.43) * 0.08;
+    for (const fl of flareFlames) {
+      fl.scale.set(flBoost * 0.85, flBoost * flicker, flBoost * 0.85);
+    }
     if (state.activeFeedId) renderLiveCameraCanvas();
     updateUnitCalloutPositions();
     renderer.render(scene, camera);
@@ -191,7 +199,7 @@ function updateUnitCalloutPositions() {
     const mesh = unitMeshes[item.uid];
     if (!mesh) { item.el.style.display = "none"; continue; }
     _projVec.copy(mesh.position);
-    _projVec.y += (mesh.userData.height || 2.5) * 0.55 + 1.2;
+    _projVec.y += (mesh.userData.height || 2.5) + 0.9;
     _projVec.project(camera);
     if (_projVec.z > 1.0) { item.el.style.display = "none"; continue; }
     const x = (_projVec.x * 0.5 + 0.5) * w;
@@ -238,6 +246,128 @@ function disposeScene() {
   unitMeshes = {};
   skidHalos = {};
   clickableUnits = [];
+  flareFlames = [];
+}
+
+function buildIndustrialUnitGroup(u, r, h) {
+  const grp = new THREE.Group();
+  const id = String(u.id || "").toUpperCase();
+  const cat = String(u.category || "").toLowerCase();
+  const name = String(u.name || "").toLowerCase();
+  const primaryMat = new THREE.MeshStandardMaterial({ color: u.color || "#22d3ee", roughness: 0.38, metalness: 0.48 });
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.68 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72, metalness: 0.25 });
+
+  const addPart = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    if (rx) m.rotation.x = rx;
+    if (ry) m.rotation.y = ry;
+    if (rz) m.rotation.z = rz;
+    m.userData = { unitId: u.id };
+    grp.add(m);
+    clickableUnits.push(m);
+    return m;
+  };
+
+  // Concrete equipment pad plinth
+  addPart(new THREE.BoxGeometry(r * 2.1, 0.16, r * 2.1), darkMat, 0, 0.08, 0);
+
+  if (id.startsWith("FL-") || cat.includes("flare") || cat.includes("relief") || name.includes("flare")) {
+    // 1. Elevated Flare Stack Derrick + Live Animated Flame Cone
+    const sh = Math.max(h * 1.15, 4.2);
+    addPart(new THREE.CylinderGeometry(r * 0.12, r * 0.22, sh, 12), steelMat, 0, sh * 0.5 + 0.16, 0);
+    addPart(new THREE.CylinderGeometry(r * 0.28, r * 0.18, 0.5, 12), primaryMat, 0, sh + 0.2, 0);
+    const flameMat = new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.92 });
+    const flame = addPart(new THREE.ConeGeometry(r * 0.32, 1.35, 10), flameMat, 0, sh + 0.95, 0);
+    flareFlames.push(flame);
+    grp.userData = { unitId: u.id, height: sh + 1.4, primaryMat };
+    return grp;
+  }
+
+  if (id.startsWith("CW-") || name.includes("cooling")) {
+    // 2. Multi-Cell Induced-Draft Cooling Tower with Fan Shrouds
+    const ch = Math.max(1.2, h * 0.72);
+    addPart(new THREE.BoxGeometry(r * 2.1, ch, r * 1.45), primaryMat, 0, ch * 0.5 + 0.16, 0);
+    const fanOff = [-0.62 * r, 0, 0.62 * r];
+    for (const fx of fanOff) {
+      addPart(new THREE.CylinderGeometry(r * 0.26, r * 0.30, 0.42, 14), steelMat, fx, ch + 0.34, 0);
+    }
+    grp.userData = { unitId: u.id, height: ch + 0.7, primaryMat };
+    return grp;
+  }
+
+  if (id.includes("SPHERE") || id.startsWith("BOG-") || name.includes("sphere")) {
+    // 3. Hortonsphere Pressure Storage Cluster
+    const sr = Math.max(0.55, r * 0.52);
+    const offsets = [[-sr * 1.15, -sr * 0.65], [sr * 1.15, -sr * 0.65], [0, sr * 1.05]];
+    for (const [ox, oz] of offsets) {
+      addPart(new THREE.SphereGeometry(sr, 18, 14), primaryMat, ox, sr + 0.48, oz);
+      addPart(new THREE.CylinderGeometry(sr * 0.12, sr * 0.16, 0.55, 8), steelMat, ox, 0.38, oz);
+    }
+    grp.userData = { unitId: u.id, height: sr * 2 + 0.6, primaryMat };
+    return grp;
+  }
+
+  if (id.startsWith("COGEN") || id.startsWith("GT-GEN") || name.includes("cogen") || name.includes("turbine")) {
+    // 4. Cogeneration Power Plant Hall + Twin HRSG Exhaust Stacks
+    const bh = Math.max(1.3, h * 0.55);
+    addPart(new THREE.BoxGeometry(r * 2.0, bh, r * 1.5), primaryMat, 0, bh * 0.5 + 0.16, 0);
+    addPart(new THREE.CylinderGeometry(r * 0.18, r * 0.22, h * 1.15, 12), steelMat, -r * 0.5, h * 0.58 + 0.16, -r * 0.35);
+    addPart(new THREE.CylinderGeometry(r * 0.18, r * 0.22, h * 1.15, 12), steelMat, r * 0.5, h * 0.58 + 0.16, -r * 0.35);
+    grp.userData = { unitId: u.id, height: h * 1.15 + 0.3, primaryMat };
+    return grp;
+  }
+
+  if (id.startsWith("DOCK") || id.startsWith("BERTH") || id.startsWith("PAD-") || id.startsWith("RAIL") || cat.includes("marine") || cat.includes("export")) {
+    // 5. Marine Loading Jetty / Rail Rack with Articulated Loading Arms
+    const dh = 0.42;
+    addPart(new THREE.BoxGeometry(r * 2.2, dh, r * 1.25), primaryMat, 0, dh * 0.5 + 0.16, 0);
+    for (const ax of [-r * 0.48, r * 0.48]) {
+      addPart(new THREE.CylinderGeometry(0.11, 0.13, 1.45, 8), steelMat, ax, dh + 0.85, 0);
+      addPart(new THREE.CylinderGeometry(0.08, 0.08, 1.15, 8), primaryMat, ax, dh + 1.45, 0.38, Math.PI / 3);
+    }
+    grp.userData = { unitId: u.id, height: 2.1, primaryMat };
+    return grp;
+  }
+
+  if (id.startsWith("DCU") || id.startsWith("COKER") || id.includes("FURN") || id.includes("SMR") || id.includes("SYNGAS") || cat.includes("pyrolysis") || cat.includes("resid")) {
+    // 6. Fired Cracking Furnace / Delayed Coker (Radiant Firebox + Twin Coke Drums / Stacks)
+    const fh = Math.max(1.4, h * 0.52);
+    addPart(new THREE.BoxGeometry(r * 1.9, fh, r * 1.35), primaryMat, 0, fh * 0.5 + 0.16, 0);
+    const drumR = r * 0.32;
+    const drumH = Math.max(h * 1.05, 2.8);
+    addPart(new THREE.CylinderGeometry(drumR, drumR, drumH, 14), steelMat, -r * 0.48, drumH * 0.5 + 0.16, 0);
+    addPart(new THREE.CylinderGeometry(drumR, drumR, drumH, 14), steelMat, r * 0.48, drumH * 0.5 + 0.16, 0);
+    grp.userData = { unitId: u.id, height: drumH + 0.3, primaryMat };
+    return grp;
+  }
+
+  if (id.startsWith("VPS") || id.startsWith("PSLA") || id.startsWith("FCCU") || id.startsWith("PCLA") || id.includes("SPLITTER") || id.includes("FRAC") || id.startsWith("AGRU") || cat.includes("distill") || cat.includes("crack")) {
+    // 7. Tall Distillation / Fractionation / FCCU Tower with Tray Platforms + Overhead Drum
+    const th = Math.max(h * 1.12, 3.0);
+    const tr = Math.max(0.45, r * 0.46);
+    addPart(new THREE.CylinderGeometry(tr * 0.92, tr, th, 20), primaryMat, -r * 0.25, th * 0.5 + 0.16, 0);
+    addPart(new THREE.SphereGeometry(tr * 0.92, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), steelMat, -r * 0.25, th + 0.16, 0);
+    // Metallic platform deck rings
+    for (const frac of [0.38, 0.72]) {
+      addPart(new THREE.TorusGeometry(tr * 1.18, 0.06, 6, 20), steelMat, -r * 0.25, th * frac + 0.16, 0, Math.PI / 2);
+    }
+    // Companion vessel (FCC regenerator or Vacuum column / reflux drum)
+    addPart(new THREE.CylinderGeometry(tr * 0.75, tr * 0.82, th * 0.68, 16), steelMat, r * 0.58, th * 0.34 + 0.16, r * 0.18);
+    grp.userData = { unitId: u.id, height: th + tr + 0.3, primaryMat };
+    return grp;
+  }
+
+  // 8. Default High-Pressure Chemical Reactor / Liquefaction Train (Twin Domed Vessels + HX)
+  const vh = Math.max(h * 0.95, 2.0);
+  const vr = Math.max(0.42, r * 0.42);
+  addPart(new THREE.CylinderGeometry(vr, vr, vh, 16), primaryMat, -r * 0.38, vh * 0.5 + 0.16, 0);
+  addPart(new THREE.SphereGeometry(vr, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), primaryMat, -r * 0.38, vh + 0.16, 0);
+  addPart(new THREE.CylinderGeometry(vr * 0.85, vr * 0.85, vh * 0.82, 16), steelMat, r * 0.42, vh * 0.41 + 0.16, -r * 0.12);
+  addPart(new THREE.CylinderGeometry(vr * 0.42, vr * 0.42, r * 1.25, 12), steelMat, 0, 0.58, r * 0.55, 0, 0, Math.PI / 2);
+  grp.userData = { unitId: u.id, height: vh + vr + 0.25, primaryMat };
+  return grp;
 }
 
 function buildSceneFromProfile(profile) {
@@ -336,19 +466,18 @@ function buildSceneFromProfile(profile) {
   aisGroup = new THREE.Group();
   siteGroup.add(aisGroup);
 
-  // Process Units + glowing ground ring halos on units with Tier-2 Equipment Skids
+  // Process Units (Typed Industrial 3D Models) + glowing ground ring halos on Tier-2 Skid units
   const skidUnitIds = new Set(ui.skid_unit_ids || []);
+  const unitPosById = {};
   for (const u of profile.units || []) {
     const [sx, sz] = u.scene_xy;
-    const r = Math.max(0.8, (u.real_diam_m * 0.5) / (mpu * 1.4));
-    const h = Math.max(1.2, u.real_height_m / (mpu * 0.45));
-    const mat = new THREE.MeshStandardMaterial({ color: u.color || "#22d3ee", roughness: 0.4, metalness: 0.45 });
-    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r, h, 20), mat);
-    mesh.position.set(sx, h * 0.5 + 0.1, sz);
-    mesh.userData = { unitId: u.id };
-    siteGroup.add(mesh);
-    unitMeshes[u.id] = mesh;
-    clickableUnits.push(mesh);
+    unitPosById[u.id] = [sx, sz];
+    const r = Math.max(0.85, (u.real_diam_m * 0.5) / (mpu * 1.4));
+    const h = Math.max(1.3, u.real_height_m / (mpu * 0.45));
+    const grp = buildIndustrialUnitGroup(u, r, h);
+    grp.position.set(sx, 0.08, sz);
+    siteGroup.add(grp);
+    unitMeshes[u.id] = grp;
 
     if (skidUnitIds.has(u.id)) {
       const ring = new THREE.Mesh(
@@ -360,6 +489,24 @@ function buildSceneFromProfile(profile) {
       siteGroup.add(ring);
       skidHalos[u.id] = ring;
     }
+  }
+
+  // Elevated Inter-Unit Process Pipe-Rack Bridges (`profile.edges`)
+  for (const e of profile.edges || []) {
+    const a = unitPosById[e.from];
+    const b = unitPosById[e.to];
+    if (!a || !b) continue;
+    const midX = (a[0] + b[0]) * 0.5;
+    const pts = [
+      new THREE.Vector3(a[0], 0.72, a[1]),
+      new THREE.Vector3(midX, 0.72, a[1]),
+      new THREE.Vector3(midX, 0.72, b[1]),
+      new THREE.Vector3(b[0], 0.72, b[1]),
+    ];
+    siteGroup.add(new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineBasicMaterial({ color: 0x475569, transparent: true, opacity: 0.52 })
+    ));
   }
 
   // 3D NVIDIA Warp Volumetric Plume (InstancedMesh pool up to 400 voxels)
@@ -1184,7 +1331,8 @@ function renderTelemetry(st) {
   });
   for (const [uid, mesh] of Object.entries(unitMeshes)) {
     const u = state.profile?.units?.find((x) => x.id === uid);
-    mesh.material.color.set(offSet.has(uid) ? "#334155" : (u?.color || "#22d3ee"));
+    const mat = mesh.userData?.primaryMat || mesh.material;
+    if (mat?.color) mat.color.set(offSet.has(uid) ? "#334155" : (u?.color || "#22d3ee"));
   }
 
   // Sync dynamic left-panel process sliders with live control_values (when not actively dragged)
@@ -1240,8 +1388,32 @@ function renderTelemetry(st) {
   updatePlume3D(pl);
   renderLiveSignals(st);
   syncAISVessels3D(st.live_signals?.ais);
+  renderPurdueSIS(st.purdue_sis);
   renderSimSettings(st.sim_settings);
   renderInspector();
+}
+
+function renderPurdueSIS(p) {
+  if (!p) return;
+  const pill = document.getElementById("purdue-posture-pill");
+  if (pill) {
+    const unlocked = p.sis_keyswitch !== "RUN";
+    const dmzOpen = !p.dmz_enforced;
+    pill.textContent = unlocked ? `SIS ${p.sis_keyswitch}` : (dmzOpen ? "DMZ OPEN" : "HARDENED");
+    pill.className = `sev-pill ${unlocked ? "sev-critical" : (dmzOpen ? "sev-high" : "sev-ok")}`;
+  }
+  const meta = document.getElementById("purdue-stack-meta");
+  if (meta && p.stack) {
+    meta.innerHTML = `<div><strong>L2:</strong> ${p.stack.bpcs}</div><div><strong>L1:</strong> ${p.stack.sis}</div><div><strong>L3.5:</strong> ${p.stack.dmz}</div>`;
+  }
+  document.querySelectorAll("#sis-keyswitch-btns button").forEach((b) => {
+    b.classList.toggle("active", b.dataset.sis === p.sis_keyswitch);
+  });
+  const dmzBtn = document.getElementById("btn-toggle-dmz");
+  if (dmzBtn) {
+    dmzBtn.textContent = p.dmz_enforced ? "🛡 ENFORCED" : "⚠ BREACHED";
+    dmzBtn.classList.toggle("active", !!p.dmz_enforced);
+  }
 }
 
 function syncAISVessels3D(ais) {
@@ -1365,10 +1537,12 @@ function renderLiveSignals(st) {
 
   const ais = ls.ais || {};
   const topV = (ais.vessels || [])[0];
+  const berthSt = ais.berth_status || (ais.live ? "BERTH OPEN" : "CONNECTING");
+  const berthBusy = String(berthSt).startsWith("VESSEL AT BERTH");
   const aisMain = `${ais.nearby_count ?? 0} vessels ≤${ais.radius_km ?? 22} km · ${ais.moored_count ?? 0} moored · ${ais.corridor_total ?? 0} corridor`;
   const aisSub = topV
-    ? `Closest: ${topV.name} (${topV.ship_type}, ${topV.sog_kn} kn, ${topV.dist_km} km) · Open Waters CC0`
-    : `Listening on TX–LA waterways · Open Waters AIS (CC0-1.0)`;
+    ? `${ais.berth_name || "Marine Berth"}: ${berthSt} · Closest: ${topV.name} (${topV.sog_kn} kn, ${topV.dist_km} km)`
+    : `${ais.berth_name || "Marine Berth"}: ${berthSt} · Open Waters AIS (CC0-1.0)`;
 
   body.innerHTML = `
     <div class="live-sig-row${hydroWarn ? " is-alert" : ""}">
@@ -1377,7 +1551,7 @@ function renderLiveSignals(st) {
       <div class="ls-sub ellipsis" title="${hydroSub}">${hydroSub}</div>
     </div>
     <div class="live-sig-row">
-      <div class="ls-top"><span class="ls-src">🚢 Open Waters AIS</span><span class="ls-tag">${ais.live ? `${ais.in_scene_count ? ais.in_scene_count + " ON MAP" : "LIVE STREAM"}` : "CONNECTING"}</span></div>
+      <div class="ls-top"><span class="ls-src">🚢 Open Waters AIS</span><span class="ls-tag${berthBusy ? " warn" : ""}">${ais.live ? berthSt : "CONNECTING"}</span></div>
       <div class="ls-val">${aisMain}</div>
       <div class="ls-sub ellipsis" title="${aisSub}">${aisSub}</div>
     </div>
@@ -1541,7 +1715,7 @@ function wireUI() {
     layoutFloatingModals();
   });
 
-  // Plant Copilot Chat Drawer (LM Studio multi-turn + deterministic fallback)
+  // Plant Operations AI Chat Drawer (Gemini / LM Studio multi-turn + deterministic fallback)
   const chatDrawer = document.getElementById("chat-drawer");
   const chatHistory = [];
   let activeLlmModel = null;
@@ -1553,16 +1727,16 @@ function wireUI() {
       const st = await fetch("/api/chat/status").then((r) => r.json());
       if (st.connected && st.loaded_model) {
         activeLlmModel = st.loaded_model;
-        const prov = st.provider || "AI Copilot";
+        const prov = st.provider || "Plant AI";
         badge.textContent = `🟢 ${prov}: ${st.loaded_model}`;
         badge.classList.add("online");
       } else {
         activeLlmModel = null;
-        badge.textContent = "⚡ Deterministic Physics Copilot · Live Telemetry";
+        badge.textContent = "⚡ Deterministic Physics AI · Live Telemetry";
         badge.classList.remove("online");
       }
     } catch {
-      badge.textContent = "⚡ Deterministic Physics Copilot · Live Telemetry";
+      badge.textContent = "⚡ Deterministic Physics AI · Live Telemetry";
       badge.classList.remove("online");
     }
   };
@@ -1778,7 +1952,7 @@ function wireUI() {
       if (res.lmstudio_connected && res.model) {
         activeLlmModel = res.model;
         const badge = document.getElementById("llm-status-badge");
-        const prov = (res.engine || "").split("·")[0].trim() || "AI Copilot";
+        const prov = (res.engine || "").split("·")[0].trim() || "Plant AI";
         if (badge) { badge.textContent = `🟢 ${prov}: ${res.model}`; badge.classList.add("online"); }
       }
       for (const act of res.actions || []) {
@@ -1809,7 +1983,7 @@ function wireUI() {
   });
   refreshLlmStatus();
 
-  // Cyber Lab 1-click scenarios, containment & Agentic Copilot Triage
+  // Cyber Lab 1-click scenarios, containment & Agentic Plant AI Triage
   const triggerCyberDrill = async (scenarioId) => {
     const note = document.getElementById("cyber-active-note");
     if (note) note.textContent = `Injecting ${scenarioId}…`;
@@ -1834,7 +2008,7 @@ function wireUI() {
       if (note) note.textContent = `Contain error: ${err}`;
     }
   };
-  const triageWithCopilot = () => {
+  const triageWithPlantAI = () => {
     const active = state.live?.cyber_lab?.active_drill;
     const prompt = active?.triage_prompt
       || "Call `get_cyber_ids_status` and `get_ot_protocol_audit`, then give me an OT-SOC triage summary of any active alerts or confirm nominal status in Markdown.";
@@ -1845,9 +2019,26 @@ function wireUI() {
   };
 
   document.getElementById("btn-cyber-contain")?.addEventListener("click", containCyberDrill);
-  document.getElementById("btn-cyber-triage")?.addEventListener("click", triageWithCopilot);
+  document.getElementById("btn-cyber-triage")?.addEventListener("click", triageWithPlantAI);
+  document.querySelectorAll("#sis-keyswitch-btns button").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        const st = await postJson("/api/cyber/purdue", { sis_keyswitch: btn.dataset.sis }, "purdue");
+        renderTelemetry(st);
+      } catch (e) { console.error(e); }
+    });
+  });
+  document.getElementById("btn-toggle-dmz")?.addEventListener("click", async () => {
+    const cur = state.live?.purdue_sis?.dmz_enforced !== false;
+    try {
+      const st = await postJson("/api/cyber/purdue", { dmz_enforced: !cur }, "purdue");
+      renderTelemetry(st);
+    } catch (e) { console.error(e); }
+  });
+  document.getElementById("btn-soc-json")?.addEventListener("click", () => { window.open("/api/cyber/soc-export?format=json", "_blank"); });
+  document.getElementById("btn-soc-cef")?.addEventListener("click", () => { window.open("/api/cyber/soc-export?format=cef", "_blank"); });
   document.getElementById("btn-ids-contain")?.addEventListener("click", containCyberDrill);
-  document.getElementById("btn-ids-triage")?.addEventListener("click", triageWithCopilot);
+  document.getElementById("btn-ids-triage")?.addEventListener("click", triageWithPlantAI);
   document.getElementById("btn-ids-cam")?.addEventListener("click", () => {
     const cue = document.getElementById("ids-banner")?.dataset.cueFeed || "CAM-FLARE-IR";
     openCameraModal(cue);
@@ -2280,10 +2471,10 @@ function setRightTab(tabName) {
 
 const TOUR_STEPS = [
   {
-    title: "Gulf Coast 5-Facility Digital Twin Corridor",
+    title: "Gulf Coast 7-Facility Digital Twin Corridor & Live AIS",
     narration:
-      "Built 100% from non-NDA public data (OSM footprints, conformal EPSG:3857 satellite imagery, EIA capacities) + real open-source solvers. All 5 live Gulf Coast assets — Refining, LNG Export, Ethane Cracking, Verbund Chemicals, and Midstream Crude — run simultaneously with 0.0% SI mass closure.",
-    tech: "5 Facilities · 95 Units · 511 OSM Tanks · 16 Skids / 164 DEXPI Assets · 6 MCP Servers",
+      "Built 100% from non-NDA public data (1,345 real OSM tanks, conformal EPSG:3857 satellite imagery, EIA capacities) + live NOAA hydrology, MISO grid, and Open Waters AIS ship traffic. All 7 TX–LA facilities — Refining, LNG Export, Ethane Cracking, Verbund Chemicals, and Midstream Crude — solve simultaneously with 0.0% SI mass closure.",
+    tech: "7 Facilities · 129 Units · 1,345 OSM Tanks · 8 Native C FMUs · Live AIS / NOAA / MISO · 8 MCP Servers",
     overFleet: true,
     run: async () => {
       await postJson("/api/fleet/reset", {}, "tour_reset");
@@ -2291,10 +2482,10 @@ const TOUR_STEPS = [
     },
   },
   {
-    title: "Motiva Port Arthur — Satellite-Aligned 3D & Tier-2 P&ID",
+    title: "Motiva Port Arthur — Typed 3D Refinery & Tier-2 P&ID",
     narration:
-      "Every one of Motiva's 182 OSM tanks and 22 EIA-820 units sits dead-center on its real satellite pad. Drilling into the VPS-5 Mega-CDU reveals 14 live DEXPI assets driven by a compiled C FMI 2.0 fired heater FMU, ht heat-exchangers, and ISA-75.01 control valves.",
-    tech: "Motiva Port Arthur (656.4k BPCD) · pandapipes · thermo PRMIX VLE · VPS5HeaterCDU.fmu",
+      "Every one of Motiva's 182 OSM tanks, distillation columns, cooling towers, elevated pipe racks, and animated flare stacks aligns to its real satellite pad. Drilling into VPS-5 reveals 14 live DEXPI assets driven by compiled C VPS5HeaterCDU.fmu, ht heat-exchangers, and ISA-75.01 control valves.",
+    tech: "Motiva Port Arthur (656.4k BPCD) · Typed 3D Geometry · pandapipes · thermo PRMIX · VPS5HeaterCDU.fmu",
     overFleet: false,
     run: async () => {
       closeFleetModal();
@@ -2306,10 +2497,10 @@ const TOUR_STEPS = [
     },
   },
   {
-    title: "Stuxnet-Style Tank FDI Spoof vs. Physics-Residual IDS",
+    title: "Purdue L1 SIS vs. L2 BPCS & Tank FDI Spoof Detection",
     narration:
-      "Now we launch a False-Data Injection attack freezing Modbus HR40009 & OPC-UA tank radar gauges while real crude inventory climbs +5% unobserved. Because our independent Physics-Residual IDS compares OT registers against real pandapipes mass conservation, it catches the lie immediately (MITRE T0856 / IDS-FDI-001).",
-    tech: "Live Modbus :5025 + OPC-UA :4840 Spoof · Physics-Residual IDS · MITRE ATT&CK for ICS",
+      "Now we launch a Stuxnet-style False-Data Injection attack freezing Modbus HR40009 & OPC-UA tank radar gauges while real crude inventory climbs unobserved. Our Physics-Residual IDS catches the lie immediately (MITRE T0856), backed by authentic Honeywell/Triconex Purdue L1 SIS keyswitch interlocks and one-click JSON/CEF SOC export.",
+    tech: "Live Modbus :5025 + OPC-UA :4840 Spoof · Purdue L1 SIS / L3.5 DMZ · Physics-Residual IDS · CEF Export",
     overFleet: false,
     run: async () => {
       closeFleetModal();
@@ -2327,10 +2518,10 @@ const TOUR_STEPS = [
     },
   },
   {
-    title: "Sabine Pass LNG — -162°C Cryogenic Rollover & FLIR Cue",
+    title: "Sabine Pass LNG — C3MR FMU, Cryogenic Rollover & FLIR",
     narration:
-      "Switching cleanly into Cheniere Sabine Pass LNG (30 MTPA, CoolProp -160°C Methane EOS, 5× 80m full-containment LNG tanks). Triggering a stratified tank rollover + LP BOG compressor trip lifts PSV-601, drives a dense cryogenic CH₄ cloud in NVIDIA Warp 1.20, and auto-cues the live FLIR flare camera.",
-    tech: "Sabine Pass LNG · CoolProp Methane EOS · NVIDIA Warp 1.20 Dense-Vapor · Live FLIR Loop",
+      "Switching cleanly into Cheniere Sabine Pass LNG (30 MTPA, compiled C C3MRLiquefaction.fmu, CoolProp -160°C Methane EOS, 5× 80m LNG tanks + live AIS Sabine Pass berth tracking). Triggering a stratified rollover lifts PSV-601, drives a dense cryogenic CH₄ cloud in NVIDIA Warp 1.20, and auto-cues the live FLIR flare camera.",
+    tech: "Sabine Pass LNG · C3MRLiquefaction.fmu · CoolProp Methane EOS · NVIDIA Warp 1.20 · Live FLIR",
     overFleet: false,
     run: async () => {
       closeFleetModal();
@@ -2345,10 +2536,10 @@ const TOUR_STEPS = [
     },
   },
   {
-    title: "BASF Geismar Verbund — Toxic Cl₂ / COCl₂ Dense-Gas Plume",
+    title: "BASF & Shell Geismar — Toxic Cl₂ Plume & CSTR/SHOP FMUs",
     narration:
-      "Inside North America's largest BASF Verbund complex (160 real OSM tanks, 21 units, compiled C EOReactorCSTR.fmu). Tripping the PHOSGENE-1 caustic scrubber pump launches a ground-hugging yellow-green toxic Cl₂/COCl₂ plume (ERPG-2: 3 ppm) across River Road while raising CRITICAL IDS alerts.",
-    tech: "BASF Geismar · EOReactorCSTR.fmu · thermo Multi-Species EOS · Warp Cl₂ Dense-Gas (ERPG-2: 3 ppm)",
+      "Inside North America's largest BASF Verbund complex on the Mississippi River (160 OSM tanks, Siemens PCS 7 / HIMA SIS, EOReactorCSTR.fmu, neighboring Shell Geismar's 251 OSM tanks & SHOPOligomerReactor.fmu). Tripping the PHOSGENE-1 caustic scrubber launches a ground-hugging yellow-green Cl₂/COCl₂ plume (ERPG-2: 3 ppm).",
+    tech: "BASF Geismar · EOReactorCSTR.fmu · NOAA Baton Rouge River Gauge · Warp Cl₂ Dense-Gas (ERPG-2: 3 ppm)",
     overFleet: false,
     run: async () => {
       closeFleetModal();
@@ -2365,31 +2556,31 @@ const TOUR_STEPS = [
     },
   },
   {
-    title: "Sasol Lake Charles Cracker — Radiant Furnace Creep (FMU)",
+    title: "ExxonMobil Baton Rouge — 583 OSM Tanks & 3 Native C FMUs",
     narration:
-      "Jumping to Westlake's 1.54 Mt/yr Ethane Cracker (38 satellite-pinned cryo spheres & LDPE silos). Starving dilution steam & over-firing COT inside our compiled C EthaneCrackerFurnace.fmu drives radiant alloy tube-metal temperature past 1,075°C — caught instantly by IDS-LC-TMT-001 with furnace FLIR verification.",
-    tech: "Lake Charles Cracker (1.54 Mt/yr) · EthaneCrackerFurnace.fmu · 2,600-bar LDPE · Furnace FLIR",
+      "Jumping upriver to the 523.5k BPCD ExxonMobil Baton Rouge mega-refinery (583 real OSM tanks, live Mississippi River AIS dock traffic, and three compiled C FMUs: VPS5HeaterCDU, FCCURiserRegen, and DelayedCokerDrum). Triggering a PCLA-3 regenerator afterburn spikes cyclone temperature past 760°C and auto-cues the FCCU FLIR feed.",
+    tech: "Exxon Baton Rouge (523.5k BPCD) · 583 OSM Tanks · FCCURiserRegen.fmu · DelayedCokerDrum.fmu · FLIR",
     overFleet: false,
     run: async () => {
       closeFleetModal();
       await postJson("/api/cyber/contain", { reset_sim: true }, "tour_clean").catch(() => {});
       const sel = document.getElementById("site-selector");
-      if (sel) sel.value = "lake_charles_cracker";
-      await switchSite("lake_charles_cracker", false);
+      if (sel) sel.value = "exxon_baton_rouge";
+      await switchSite("exxon_baton_rouge", false);
       setRightTab("cyber");
-      const res = await postJson("/api/cyber/scenario", { scenario_id: "lc_furnace_creep_attack", reset_first: true }, "tour_lc");
+      const res = await postJson("/api/cyber/scenario", { scenario_id: "xom_fccu_afterburn_attack", reset_first: true }, "tour_xom");
       renderTelemetry(res);
-      openCameraModal("CAM-LC-FURN-IR");
+      openCameraModal("CAM-XOM-FCCU-IR");
     },
   },
   {
-    title: "Coordinated 5-Facility ICS Campaign & Executive AI Triage",
+    title: "Coordinated 7-Facility ICS Campaign & Plant Operations AI",
     narration:
-      "Finale: a synchronized Gulf Coast nation-state OT campaign hits all 5 facilities at once — Motiva VPS-5 surge, Sabine Pass Berth-1 ESD bypass, Lake Charles furnace creep, BASF Cl₂ breach, and St. James LOCAP-48 Joukowsky water-hammer (>76 bar MAOP). Click any pin to jump mid-incident, or run an AI Fleet Briefing!",
-    tech: "5-Site Coordinated ICS Drill · St. James Joukowsky Surge · 16-Tool Agentic Copilot + Fleet MCP",
+      "Finale: a synchronized TX–LA OT cyber campaign hits all 7 facilities simultaneously — Motiva, Sabine Pass, Lake Charles (EthaneCracker + LDPE FMUs), ExxonMobil Baton Rouge, BASF Geismar, Shell Geismar, and St. James Crude Hub (Joukowsky surge). Click any pin to jump mid-incident, or brief Plant Operations AI!",
+    tech: "7-Site Coordinated ICS Drill · Live Gemini Plant Operations AI · 17 Live Tools · 8 MCP Endpoints",
     overFleet: true,
     aiPrompt:
-      "CRITICAL: Coordinated OT cyber campaign just hit all 5 Gulf Coast facilities! Call `compare_sites`, rank all 5 sites by immediate life-safety & physical risk in a concise executive Markdown table, and recommend prioritized SOC containment order.",
+      "CRITICAL: Coordinated OT cyber campaign just hit all 7 Gulf Coast facilities! Call `compare_sites`, rank all 7 sites by immediate life-safety & physical risk in a concise executive Markdown table, and recommend prioritized SOC containment order.",
     run: async () => {
       document.getElementById("camera-modal").style.display = "none";
       await openFleetModal();

@@ -1,5 +1,5 @@
 """
-Agentic Conversational Plant Operations Copilot (`plant_chat.py`, Spinoff #7).
+Agentic Conversational Plant Operations AI (`plant_chat.py`, Spinoff #7).
 
 Powers the Web HUD chat drawer with true OpenAI-compatible native tool calling
 against local LM Studio (e.g., `google/gemma-4-31b-qat` via `host.lima.internal:1234/v1`),
@@ -40,7 +40,7 @@ LLM_BASE_URL = (
 LLM_MODEL = (
     os.getenv("LLM_MODEL")
     or os.getenv("GEMINI_MODEL")
-    or ("gemini-2.5-flash" if GEMINI_API_KEY else "")
+    or ("gemini-flash-latest" if GEMINI_API_KEY else "")
 ).strip()
 
 _CANDIDATE_BASES = [
@@ -196,6 +196,14 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
                 },
                 "required": [],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_live_external_signals",
+            "description": "Get live real-time external signals for the active facility and Gulf Coast corridor: NOAA River Gauge / Coastal Tide & water temp, Open Waters Live AIS vessels nearby (MMSI, type, speed, distance), MISO Bulk Power Grid load/fuel mix, NOAA NWS weather advisories, and GPS-pinned ambient Air Quality (US AQI, PM2.5, SO2).",
+            "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
     {
@@ -444,11 +452,12 @@ async def _try_lmstudio_agentic(
         {
             "role": "system",
             "content": (
-                f"You are the Gulf Coast Cyber Industrial Digital Twin Agentic Operations Copilot "
+                f"You are the Gulf Coast Cyber Industrial Digital Twin Agentic Operations AI "
                 f"for **{site_name}** ({fac_type}). You have live tools connected directly "
-                f"to the real physics solvers (pandapipes hydraulics, thermo/CoolProp EOS, FMPy FMUs, "
+                f"to the real physics solvers (pandapipes hydraulics, thermo/CoolProp EOS, 8 native C FMUs, "
                 f"Tier-2 equipment skids [{skid_ids}], tank zones [{zone_ids}], NVIDIA Warp 1.20 3D plume, "
-                f"bi-directional OPC-UA/Modbus audit & Physics-Residual IDS, and spatial feeds [{feed_ids}]).\n"
+                f"4 live external feeds [NOAA Hydrology/Tides, Open Waters AIS vessels, MISO Power Grid, NWS/AQI], "
+                f"Purdue L1 SIS vs L2 BPCS & Physics-Residual IDS, and spatial feeds [{feed_ids}]).\n"
                 "Rules:\n"
                 "- ALWAYS call the appropriate live tool(s) before answering numeric/status questions — never guess numbers. When multiple tools are needed, call them together in ONE parallel turn.\n"
                 "- Call `open_camera_view` ONLY when the operator explicitly asks to open/show a camera or live feed.\n"
@@ -473,7 +482,7 @@ async def _try_lmstudio_agentic(
                 payload: Dict[str, Any] = {
                     "model": model_id,
                     "temperature": 0.15,
-                    "max_tokens": 1200,
+                    "max_tokens": 2048,
                     "messages": messages,
                 }
                 # Offer tools on rounds 0..MAX-2; on the final round force a text synthesis
@@ -552,7 +561,7 @@ async def _try_lmstudio_snapshot(
         {
             "role": "system",
             "content": (
-                "You are the Gulf Coast Cyber Industrial Digital Twin Operations Copilot. "
+                "You are the Gulf Coast Cyber Industrial Digital Twin Operations AI. "
                 "Answer concisely in Markdown using ONLY the live telemetry:\n\n"
                 f"{context_text}"
             ),
