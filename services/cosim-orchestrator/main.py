@@ -980,9 +980,16 @@ async def _execute_agentic_tool(name: str, args: Dict[str, Any]):
         skids_bundle = rt.site.list_skids()
         default_uid = (skids_bundle.get("order") or ["VPS-5"])[0]
         uid = str(args.get("unit_id") or default_uid).strip().upper()
-        merged_patch = {k: v for k, v in args.items() if k not in ("unit_id", "site_id", "controls") and v is not None}
+        merged_patch = {k: v for k, v in args.items() if k not in ("unit_id", "site_id", "controls", "controls_json") and v is not None}
         if isinstance(args.get("controls"), dict):
             merged_patch.update(args["controls"])
+        if isinstance(args.get("controls_json"), str) and args["controls_json"].strip():
+            try:
+                parsed = json.loads(args["controls_json"])
+                if isinstance(parsed, dict):
+                    merged_patch.update(parsed)
+            except Exception:
+                pass
         out = await update_unit_skid_controls(uid, merged_patch)
         sk = (out.get("unit_skids") or {}).get(uid) or out.get("vps5_skid") or {}
         actions.append({"type": "open_skid", "unit_id": uid, "tag": None})

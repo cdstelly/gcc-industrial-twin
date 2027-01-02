@@ -249,12 +249,12 @@ AGENTIC_TOOLS: List[Dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "control_vps5_equipment",
-            "description": "Adjust individual equipment controls on any Tier-2 skid on the active facility using `controls` dict (e.g. {'e501_fouling_rf': 0.002} or {'reset': true}).",
+            "description": "Adjust individual equipment controls on any Tier-2 skid on the active facility using `controls_json` (e.g. '{\"e501_fouling_rf\": 0.002}' or '{\"reset\": true}').",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "unit_id": {"type": "string", "description": "Skid unit ID on the active site."},
-                    "controls": {"type": "object", "description": "Key-value map of skid control parameters from inspect_vps5_skid's controls_schema."},
+                    "controls_json": {"type": "string", "description": "JSON-encoded key-value map of skid control parameters from inspect_vps5_skid's controls_schema."},
                     "reset": {"type": "boolean", "description": "Reset skid to nominal controls."},
                 },
                 "required": [],
@@ -318,11 +318,11 @@ def _cloud_llm_config() -> Optional[Dict[str, Any]]:
     model = (
         os.getenv("LLM_MODEL")
         or os.getenv("GEMINI_MODEL")
-        or ("gemini-2.5-flash" if is_gemini else "gpt-4o-mini")
+        or ("gemini-flash-latest" if is_gemini else "gpt-4o-mini")
     ).strip()
     avail = [model]
     if is_gemini:
-        for extra in ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"):
+        for extra in ("gemini-flash-latest", "gemini-2.5-pro"):
             if extra not in avail:
                 avail.append(extra)
     return {
@@ -492,19 +492,21 @@ async def _try_lmstudio_agentic(
 
                 resp = await client.post(f"{base_url}/chat/completions", json=payload, headers=headers)
                 if resp.status_code != 200:
+                    print(f"[plant_chat] agentic round {round_idx} HTTP {resp.status_code}: {resp.text[:300]}", flush=True)
                     return None
                 choice = resp.json()["choices"][0]
                 msg = choice.get("message") or {}
                 tcalls = msg.get("tool_calls") or []
 
                 if tcalls and round_idx < MAX_TOOL_ROUNDS - 1:
-                    messages.append(
-                        {
-                            "role": "assistant",
-                            "content": msg.get("content") or "",
-                            "tool_calls": tcalls,
-                        }
-                    )
+                    assistant_msg: Dict[str, Any] = {
+                        "role": "assistant",
+                        "content": msg.get("content"),
+                        "tool_calls": tcalls,
+                    }
+                    if "extra_content" in msg:
+                        assistant_msg["extra_content"] = msg["extra_content"]
+                    messages.append(assistant_msg)
                     for tc in tcalls[:4]:
                         fn = tc.get("function") or {}
                         fn_name = fn.get("name", "")
@@ -795,6 +797,13 @@ def _build_compact_snapshot(
         for zk, z in zb.items()
     )
     feed_lines = "; ".join(f"{f['id']}: {f['primary_metric']}" for f in feeds_bundle.get("feeds", []))
+    ls = state.get("live_signals") or {}
+    hy = ls.get("hydrology") or {}
+    ais = ls.get("ais") or {}
+    pg = ls.get("power_grid") or {}
+    aq = ls.get("air_quality") or {}
+    ps = state.get("purdue_sis") or {}
+    ps_stack = ps.get("stack") or {}
     return "\n".join(
         [
             f"SITE: {state.get('site_name')} ({state.get('facility_type')})",
@@ -802,6 +811,8 @@ def _build_compact_snapshot(
             f"KPIS: {card_str}",
             f"TANKS: {zone_lines}",
             f"PLUME: species={pl.get('species', 'H2S/SO2')} mode={pl.get('buoyancy_mode')} flare={util.get('flare_mscfh')} MSCFH max={pl.get('max_conc_ppm')} ppm",
+            f"LIVE_SIGNALS: NOAA={hy.get('waterway')} stage={hy.get('stage_ft')}ft tide={hy.get('tide_ft_mllw')}ft water_temp={hy.get('water_temp_c')}C cw_supply={hy.get('coupled_cw_supply_c')}C; AIS={ais.get('berth_name')}:{ais.get('berth_status')} nearby={ais.get('nearby_count')} corridor={ais.get('corridor_total')}; MISO={pg.get('total_load_mw')}MW gas={pg.get('natural_gas_pct')}% stress={pg.get('grid_stress')}; AQI={aq.get('us_aqi')} ({aq.get('aqi_category')})",
+            f"PURDUE_SIS: posture={ps.get('posture')} keyswitch={ps.get('sis_keyswitch')} dmz_enforced={ps.get('dmz_enforced')} L2={ps_stack.get('bpcs')} L1={ps_stack.get('sis')}",
             f"FEEDS: {feed_lines}",
             f"OT_AUDIT: count={ot_audit.get('count', 0)}",
         ]
