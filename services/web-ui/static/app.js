@@ -10,6 +10,7 @@ const state = {
   activeFeedId: null,
   selectedTank: null,
   selectedUnit: null,
+  selectedShip: null,
   activeSkidUnit: "VPS-5",
   selectedSkidTag: "K-101",
   renderedControlsSkid: null,
@@ -25,6 +26,9 @@ let windArrow = null;
 let camGroup = null;
 let camBeacons = {};
 let clickableCams = [];
+let aisGroup = null;
+let aisMeshes = {};
+let clickableShips = [];
 let unitMeshes = {};
 let skidHalos = {};
 let clickableUnits = [];
@@ -85,10 +89,22 @@ function init3D() {
       }
     }
 
+    if (clickableShips.length) {
+      const sHits = raycaster.intersectObjects(clickableShips, false);
+      if (sHits.length && sHits[0].object.userData.aisShip) {
+        state.selectedShip = sHits[0].object.userData.aisShip;
+        state.selectedUnit = null;
+        state.selectedTank = null;
+        renderInspector();
+        return;
+      }
+    }
+
     const uHits = raycaster.intersectObjects(clickableUnits, false);
     if (uHits.length && uHits[0].object.userData.unitId) {
       state.selectedUnit = uHits[0].object.userData.unitId;
       state.selectedTank = null;
+      state.selectedShip = null;
       renderInspector();
       return;
     }
@@ -97,6 +113,7 @@ function init3D() {
       if (tHits.length && typeof tHits[0].instanceId === "number") {
         state.selectedTank = tHits[0].instanceId;
         state.selectedUnit = null;
+        state.selectedShip = null;
         renderInspector();
       }
     }
@@ -214,6 +231,9 @@ function disposeScene() {
   camGroup = null;
   camBeacons = {};
   clickableCams = [];
+  aisGroup = null;
+  aisMeshes = {};
+  clickableShips = [];
   unitMeshes = {};
   skidHalos = {};
   clickableUnits = [];
@@ -311,6 +331,9 @@ function buildSceneFromProfile(profile) {
 
   camGroup = new THREE.Group();
   siteGroup.add(camGroup);
+
+  aisGroup = new THREE.Group();
+  siteGroup.add(aisGroup);
 
   // Process Units + glowing ground ring halos on units with Tier-2 Equipment Skids
   const skidUnitIds = new Set(ui.skid_unit_ids || []);
@@ -1118,6 +1141,16 @@ function renderInspector() {
       <div>Live Fill: <strong>${tk.levels_pct[idx]}%</strong> (${fmt(volVal)} ${volUnit})</div>
       <div>Hydrostatic Head: <strong>${tk.hydro_psi[idx]} PSI</strong> · Net: <strong>${tk.net_bpcd[idx]} ${flowUnit}</strong></div>
     `;
+  } else if (state.selectedShip) {
+    const v = state.selectedShip;
+    card.style.display = "block";
+    title.textContent = `🚢 ${v.name} (AIS)`;
+    body.innerHTML = `
+      <div>Type: <strong>${v.ship_type}</strong> · MMSI: <strong>${v.mmsi}</strong></div>
+      <div>Status: <strong>${v.nav_status}</strong> · Speed: <strong>${v.sog_kn} kn</strong> · Course: <strong>${v.cog_deg}°</strong></div>
+      <div>Position: <strong>${v.lat}°, ${v.lon}°</strong> · Distance: <strong>${v.dist_km} km</strong></div>
+      <div>Source: <strong>Open Waters AIS (CC0-1.0)</strong>${v.destination ? ` · Dest: <strong>${v.destination}</strong>` : ""}</div>
+    `;
   }
 }
 
@@ -1204,7 +1237,160 @@ function renderTelemetry(st) {
   renderCyberLab(st.cyber_lab);
   renderSkidModal(st.unit_skids);
   updatePlume3D(pl);
+  renderLiveSignals(st);
+  syncAISVessels3D(st.live_signals?.ais);
+  renderSimSettings(st.sim_settings);
   renderInspector();
+}
+
+function syncAISVessels3D(ais) {
+  if (!aisGroup) return;
+  const vessels = ais?.scene_vessels || [];
+  const activeIds = new Set(vessels.map((v) => String(v.mmsi)));
+  for (const [id, mesh] of Object.entries(aisMeshes)) {
+    if (!activeIds.has(id)) {
+      aisGroup.remove(mesh);
+      mesh.geometry?.dispose?.();
+      mesh.material?.dispose?.();
+      delete aisMeshes[id];
+    }
+  }
+  clickableShips = [];
+  for (const v of vessels) {
+    if (!Array.isArray(v.scene_xy)) continue;
+    const id = String(v.mmsi);
+    let mesh = aisMeshes[id];
+    const isTanker = String(v.ship_type || "").includes("Tanker");
+    if (!mesh) {
+      const geo = new THREE.ConeGeometry(0.65, 2.2, 4);
+      geo.rotateX(Math.PI / 2);
+      const mat = new THREE.MeshStandardMaterial({
+        color: isTanker ? 0xf59e0b : 0x22d3ee,
+        emissive: isTanker ? 0x78350f : 0x0e7490,
+        roughness: 0.3,
+        metalness: 0.4,
+      });
+      mesh = new THREE.Mesh(geo, mat);
+      aisGroup.add(mesh);
+      aisMeshes[id] = mesh;
+    }
+    mesh.position.set(v.scene_xy[0], 0.55, v.scene_xy[1]);
+    mesh.rotation.y = -((Number(v.cog_deg || 0) * Math.PI) / 180);
+    mesh.userData = { aisShip: v };
+    clickableShips.push(mesh);
+  }
+}
+
+let lastSettingsSig = "";
+function renderSimSettings(settings) {
+  if (!settings) return;
+  const sig = JSON.stringify(settings);
+  if (sig === lastSettingsSig) return;
+  lastSettingsSig = sig;
+
+  const liveBtn = document.getElementById("btn-toggle-live-signals");
+  if (liveBtn) {
+    const on = settings.live_signals_enabled !== false;
+    liveBtn.classList.toggle("active", on);
+    const stEl = liveBtn.querySelector(".pop-state");
+    if (stEl) stEl.textContent = on ? "ON" : "OFF";
+  }
+
+  const fmuList = document.getElementById("fmu-mode-toggles");
+  const catalog = settings.fmu?.catalog || [];
+  if (fmuList && catalog.length) {
+    fmuList.innerHTML = catalog.map((item) => {
+      const isAlg = item.mode === "algebraic";
+      const us = item.last_solve_us > 0 ? ` · ${item.last_solve_us} µs` : "";
+      return `
+        <button class="pop-item pop-fmu-item${isAlg ? "" : " active"}" data-fmu-name="${item.name}" data-fmu-mode="${item.mode}" title="${item.label} (${item.sites}) — click to toggle Native C FMU vs Fast Algebraic">
+          <span class="pop-fmu-name">
+            <strong>${item.name}</strong>
+            <span>${item.sites}${us}</span>
+          </span>
+          <span class="fmu-mode-pill${isAlg ? " is-alg" : ""}">${isAlg ? "ALGEBRAIC" : "C FMU"}</span>
+        </button>
+      `;
+    }).join("");
+    fmuList.querySelectorAll("button[data-fmu-name]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const name = btn.dataset.fmuName;
+        const nextMode = btn.dataset.fmuMode === "algebraic" ? "native_fmu" : "algebraic";
+        try {
+          const st = await postJson("/api/sim/settings", { fmu_modes: { [name]: nextMode } }, "sim_settings");
+          renderTelemetry(st);
+        } catch (err) { console.error(err); }
+      });
+    });
+  }
+}
+
+function renderLiveSignals(st) {
+  const body = document.getElementById("live-signals-body");
+  const badge = document.getElementById("live-sig-badge");
+  const ls = st.live_signals;
+  if (!body || !ls) return;
+
+  if (badge) {
+    const ok = Number(ls.live_sources_ok || 0);
+    const tot = Number(ls.live_sources_total || 3);
+    const coupled = ls.coupled !== false;
+    badge.textContent = coupled ? `LIVE ${ok}/${tot}` : `UNCOUPLED ${ok}/${tot}`;
+    badge.classList.toggle("is-off", !coupled);
+  }
+
+  const hy = ls.hydrology || {};
+  const pg = ls.power_grid || {};
+  const aq = ls.air_quality || {};
+  const nw = ls.nws_alerts || {};
+
+  const hydroMain = hy.kind === "river"
+    ? `Stage ${hy.stage_ft ?? "—"} ft${hy.flow_kcfs ? ` · ${hy.flow_kcfs} kcfs` : ""} · H₂O ${hy.water_temp_c ?? "—"}°C`
+    : `Tide ${hy.tide_ft_mllw != null ? (hy.tide_ft_mllw >= 0 ? "+" : "") + hy.tide_ft_mllw : "—"} ft MLLW · H₂O ${hy.water_temp_c ?? "—"}°C`;
+  const hydroWarn = hy.marine_status && !String(hy.marine_status).startsWith("NORMAL");
+  const hydroSub = `${hy.waterway || hy.source || "NOAA"} · CW Intake ${hy.coupled_cw_supply_c ?? "—"}°C`;
+
+  const gridWarn = pg.grid_stress && pg.grid_stress !== "NORMAL";
+  const gridMain = `${fmt(Math.round(pg.total_load_mw || 0))} MW · Gas ${pg.natural_gas_pct ?? 0}% · Ren ${pg.renewables_pct ?? 0}%`;
+  const gridSub = `${pg.cogen_posture || "BALANCED PARALLEL"}${pg.ref_time && pg.ref_time !== "baseline" ? " · " + pg.ref_time : ""}`;
+
+  const nwsCount = Number(nw.count || 0);
+  const airWarn = nwsCount > 0 || Number(aq.us_aqi || 0) > 100;
+  const airMain = `US AQI ${aq.us_aqi ?? "—"} (${aq.aqi_category || "GOOD"}) · PM2.5 ${aq.pm2_5_ug_m3 ?? "—"} · SO₂ ${aq.so2_ug_m3 ?? "—"} µg/m³`;
+  const airSub = nwsCount > 0
+    ? `⚠ NWS: ${nw.alerts[0]?.event || nw.status} · Fenceline ${ls.combined_fenceline_ppm ?? 0} ppm`
+    : `NWS: ${nw.status || "No Active Advisories"} · Fenceline ${ls.combined_fenceline_ppm ?? 0} ppm`;
+
+  const ais = ls.ais || {};
+  const topV = (ais.vessels || [])[0];
+  const aisMain = `${ais.nearby_count ?? 0} vessels ≤${ais.radius_km ?? 22} km · ${ais.moored_count ?? 0} moored · ${ais.corridor_total ?? 0} corridor`;
+  const aisSub = topV
+    ? `Closest: ${topV.name} (${topV.ship_type}, ${topV.sog_kn} kn, ${topV.dist_km} km) · Open Waters CC0`
+    : `Listening on TX–LA waterways · Open Waters AIS (CC0-1.0)`;
+
+  body.innerHTML = `
+    <div class="live-sig-row${hydroWarn ? " is-alert" : ""}">
+      <div class="ls-top"><span class="ls-src">🌊 NOAA ${hy.kind === "river" ? "River Gauge" : "Marine Tide"}</span><span class="ls-tag${hydroWarn ? " warn" : ""}">${hy.marine_status || "NORMAL"}</span></div>
+      <div class="ls-val">${hydroMain}</div>
+      <div class="ls-sub ellipsis" title="${hydroSub}">${hydroSub}</div>
+    </div>
+    <div class="live-sig-row">
+      <div class="ls-top"><span class="ls-src">🚢 Open Waters AIS</span><span class="ls-tag">${ais.live ? `${ais.in_scene_count ? ais.in_scene_count + " ON MAP" : "LIVE STREAM"}` : "CONNECTING"}</span></div>
+      <div class="ls-val">${aisMain}</div>
+      <div class="ls-sub ellipsis" title="${aisSub}">${aisSub}</div>
+    </div>
+    <div class="live-sig-row${gridWarn ? " is-alert" : ""}">
+      <div class="ls-top"><span class="ls-src">⚡ MISO Bulk Grid</span><span class="ls-tag${gridWarn ? " warn" : ""}">${pg.grid_stress || "NORMAL"}</span></div>
+      <div class="ls-val">${gridMain}</div>
+      <div class="ls-sub ellipsis" title="${gridSub}">${gridSub}</div>
+    </div>
+    <div class="live-sig-row${airWarn ? " is-alert" : ""}">
+      <div class="ls-top"><span class="ls-src">🌬 Ambient Air &amp; NWS</span><span class="ls-tag${airWarn ? " warn" : ""}">${nwsCount > 0 ? `${nwsCount} ADVISORY` : (aq.aqi_category || "GOOD")}</span></div>
+      <div class="ls-val">${airMain}</div>
+      <div class="ls-sub ellipsis" title="${airSub}">${airSub}</div>
+    </div>
+  `;
 }
 
 const activeControllers = {};
@@ -1923,8 +2109,13 @@ function renderGulfCoastMap(data) {
       <text x="398" y="24" fill="#64748b" font-size="10" font-weight="700" letter-spacing="0.14em">LOUISIANA</text>
       <text x="722" y="36" fill="#38bdf8" font-size="9" opacity="0.65" font-family="ui-monospace,Menlo,monospace">Mississippi River Corridor</text>
       <text x="410" y="212" fill="#38bdf8" font-size="11" font-weight="700" opacity="0.45" letter-spacing="0.22em" text-anchor="middle">GULF OF MEXICO</text>
-      <text x="36" y="220" fill="#475569" font-size="9" font-family="ui-monospace,Menlo,monospace">29.2°N – 30.6°N · 94.6°W – 90.2°W · Click any facility pin to enter live 3D Digital Twin</text>
+      <text x="36" y="220" fill="#475569" font-size="9" font-family="ui-monospace,Menlo,monospace">29.2°N – 30.6°N · 94.6°W – 90.2°W · Click any facility pin to enter live 3D Digital Twin · Live AIS: Open Waters (CC0)</text>
       ${corridorSvg}
+      ${(data.ais_corridor?.vessels || []).map((v) => {
+        const vx = px(v.lon), vy = py(v.lat);
+        const col = String(v.ship_type || "").includes("Tanker") ? "#f59e0b" : "#38bdf8";
+        return `<circle cx="${vx}" cy="${vy}" r="2.2" fill="${col}" fill-opacity="0.82" stroke="#020617" stroke-width="0.6"><title>${v.name} (${v.ship_type}) · ${v.sog_kn} kn · ${v.nav_status}</title></circle>`;
+      }).join("")}
       ${pinsSvg}
     </svg>
   `;
@@ -1986,6 +2177,19 @@ function renderFleetModal(data, force = false) {
     } else {
       banner.style.display = "none";
     }
+  }
+
+  const liveStrip = document.getElementById("fleet-live-strip");
+  const cl = data.corridor_live_signals;
+  if (liveStrip && cl) {
+    liveStrip.style.display = "flex";
+    liveStrip.innerHTML = `
+      <span><strong>📡 LIVE CORRIDOR:</strong></span>
+      <span>🌊 Mississippi BR <strong>${cl.mississippi_br_ft ?? "—"} ft</strong> (${cl.mississippi_br_kcfs ?? "—"} kcfs) · Donaldsonville <strong>${cl.mississippi_don_ft ?? "—"} ft</strong></span>
+      <span>⚓ Sabine Pass Tide <strong>${cl.sabine_tide_ft != null ? (cl.sabine_tide_ft >= 0 ? "+" : "") + cl.sabine_tide_ft : "—"} ft</strong> · Gulf H₂O <strong>${cl.gulf_water_temp_c ?? "—"}°C</strong></span>
+      <span>🚢 Open Waters AIS <strong>${cl.ais_vessels_total ?? 0}</strong> vessels</span>
+      <span>⚡ MISO Grid <strong>${fmt(Math.round(cl.miso_load_mw || 0))} MW</strong> (Gas ${cl.miso_gas_pct ?? "—"}% · ${cl.miso_stress || "NORMAL"})</span>
+    `;
   }
 
   renderGulfCoastMap(data);
@@ -2419,6 +2623,26 @@ async function boot() {
   });
   ["btn-alarm-cue", "btn-export-usd"].forEach((id) => {
     document.getElementById(id)?.addEventListener("click", closePopovers);
+  });
+
+  // Live External Signals coupling toggle & manual refresh
+  document.getElementById("btn-toggle-live-signals")?.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const currentlyOn = state.live?.sim_settings?.live_signals_enabled !== false;
+    try {
+      const st = await postJson("/api/sim/settings", { live_signals_enabled: !currentlyOn }, "sim_settings");
+      renderTelemetry(st);
+    } catch (err) { console.error(err); }
+  });
+  document.getElementById("btn-refresh-live")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-refresh-live");
+    if (btn) btn.textContent = "…";
+    try {
+      await fetch(`/api/live-signals?refresh=true`);
+      const st = await fetch("/api/sim/state").then((r) => r.json());
+      renderTelemetry(st);
+    } catch (err) { console.error(err); }
+    finally { if (btn) btn.textContent = "↻"; }
   });
 
   // Desktop Sidebar Collapse Tabs + Focus 3D Mode

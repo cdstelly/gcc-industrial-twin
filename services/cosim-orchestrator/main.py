@@ -29,10 +29,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, ConfigDict
 
+from core.ais_tracker import ais_tracker
+from core.live_signals import fetch_site_live_signals
 from core.site_base import SitePack
 from core.site_registry import SiteRegistry
 from cyber_lab import fetch_ot_ids_and_audit, set_ot_spoof
 from fleet_manager import build_fleet_overview, execute_fleet_scenario, reset_fleet
+from fmu_runner import get_fmu_solver_settings, set_fmu_solver_mode
 from plant_chat import answer_plant_question, get_lmstudio_status
 from sim_clock import SimClock
 from sites.basf_geismar import BASFGeismarSite
@@ -82,7 +85,7 @@ class OrchestratorRuntime:
         self.registry = SiteRegistry(
             sites=[
                 MotivaPortArthurSite(fmu_dir=FMU_DIR),
-                SabinePassLNGSite(),
+                SabinePassLNGSite(fmu_dir=FMU_DIR),
                 LakeCharlesCrackerSite(fmu_dir=FMU_DIR),
                 ExxonBatonRougeSite(fmu_dir=FMU_DIR),
                 BASFGeismarSite(fmu_dir=FMU_DIR),
@@ -102,6 +105,9 @@ class OrchestratorRuntime:
         self.active_cyber_drill: Optional[Dict[str, Any]] = None
         self.active_fleet_event: Optional[Dict[str, Any]] = None
         self.site_overrides: Dict[str, Dict[str, Any]] = {}
+        self.live_signals_enabled: bool = True
+        self.live_signals_by_site: Dict[str, Dict[str, Any]] = {}
+        self._live_sig_ticks: int = 0
         self.last_cyber_ids: Dict[str, Any] = {
             "ids": {
                 "status": "NOMINAL",
@@ -121,9 +127,30 @@ class OrchestratorRuntime:
     def site(self) -> SitePack:
         return self.registry.active
 
+    async def refresh_live_signals(self, site_id: Optional[str] = None, force: bool = False) -> Dict[str, Any]:
+        sid = (site_id or self.registry.active_site_id).strip()
+        site = self.registry.get(sid) or self.site
+        sig = await fetch_site_live_signals(
+            site.site_id,
+            site.projection.center_lat,
+            site.projection.center_lon,
+            force_refresh=force,
+        )
+        self.live_signals_by_site[site.site_id] = sig
+        if self.live_signals_enabled and site.initialized:
+            cw_c = (sig.get("hydrology") or {}).get("coupled_cw_supply_c")
+            if cw_c is not None:
+                try:
+                    site.apply_controls({"cw_supply_c": cw_c, "cw_supply_temp_c": cw_c})
+                except Exception:
+                    pass
+        return sig
+
     async def initialize(self):
         _seed_cache_dir()
+        ais_tracker.start()
         await self.registry.ensure_initialized(self.registry.active_site_id, CACHE_DIR)
+        await self.refresh_live_signals(self.registry.active_site_id)
         await self.execute_step(sim_dt_s=1.0, commit=False)
         self._bg_task = asyncio.create_task(self._loop())
 
@@ -172,7 +199,7 @@ class OrchestratorRuntime:
             self.history.append(self.site.build_history_point(self.clock.sim_time_s / 3600.0, self.last_plume))
 
     def build_state_payload(self) -> Dict[str, Any]:
-        return self.site.build_state_payload(
+        payload = self.site.build_state_payload(
             clock_dict=self.clock.to_dict(),
             wind_override_mph=self.wind_override_mph,
             wind_override_dir_deg=self.wind_override_dir_deg,
@@ -183,6 +210,33 @@ class OrchestratorRuntime:
             active_cyber_drill=self.active_cyber_drill,
             cyber_ids=self.last_cyber_ids,
         )
+        sig = self.live_signals_by_site.get(self.site.site_id)
+        ais_snap = ais_tracker.get_site_snapshot(self.site.site_id, self.site.projection)
+        if sig:
+            amb_so2 = float((sig.get("air_quality") or {}).get("ambient_so2_ppm", 0.0))
+            plume_ppm = float((self.last_plume or {}).get("max_conc_ppm", 0.0))
+            ok_cnt = int(sig.get("live_sources_ok", 0)) + (1 if ais_snap.get("live") else 0)
+            payload["live_signals"] = {
+                **sig,
+                "live_sources_ok": ok_cnt,
+                "live_sources_total": 4,
+                "ais": ais_snap,
+                "coupled": self.live_signals_enabled,
+                "combined_fenceline_ppm": round(amb_so2 + plume_ppm, 3),
+            }
+        else:
+            payload["live_signals"] = {
+                "site_id": self.site.site_id,
+                "coupled": self.live_signals_enabled,
+                "live_sources_ok": 1 if ais_snap.get("live") else 0,
+                "live_sources_total": 4,
+                "ais": ais_snap,
+            }
+        payload["sim_settings"] = {
+            "live_signals_enabled": self.live_signals_enabled,
+            "fmu": get_fmu_solver_settings(),
+        }
+        return payload
 
     async def get_site_snapshot(self, site_id: Optional[str] = None) -> tuple[SitePack, Dict[str, Any]]:
         """Non-destructively retrieve any registered site's live snapshot without disturbing the active UI site."""
@@ -245,6 +299,10 @@ class OrchestratorRuntime:
                 self._ids_poll_counter += 1
                 if self._ids_poll_counter % 2 == 0:
                     self.last_cyber_ids = await fetch_ot_ids_and_audit()
+                self._live_sig_ticks += 1
+                if self._live_sig_ticks >= 600:
+                    self._live_sig_ticks = 0
+                    asyncio.create_task(self.refresh_live_signals(self.registry.active_site_id))
                 async with self.lock:
                     sim_dt, n_sub, _ = self.clock.compute_advance()
                     if sim_dt > 0.0:
@@ -338,6 +396,8 @@ async def select_site(req: SiteSelectRequest):
             await rt.execute_step(10.0, n_sub=1, commit=False)
         else:
             await rt._reset_active_site_internal()
+        if sid not in rt.live_signals_by_site:
+            await rt.refresh_live_signals(sid)
         state = rt.build_state_payload()
         profile = rt.site.build_profile(state)
     if rt.ws_clients:
@@ -1111,6 +1171,69 @@ async def plant_chat(req: ChatRequest):
         use_llm=req.use_llm,
         tool_executor=_execute_agentic_tool,
     )
+
+
+class SimSettingsPatch(BaseModel):
+    live_signals_enabled: Optional[bool] = None
+    fmu_modes: Optional[Dict[str, str]] = None
+
+
+@app.get("/api/ais/vessels")
+async def get_ais_vessels(site_id: Optional[str] = None, radius_km: float = 22.0):
+    _touch()
+    if site_id and site_id.strip().lower() == "corridor":
+        return ais_tracker.get_corridor_snapshot()
+    sid = (site_id or rt.registry.active_site_id).strip()
+    site = rt.registry.get(sid)
+    if site is None:
+        raise HTTPException(status_code=404, detail=f"Unknown site_id '{sid}'")
+    return ais_tracker.get_site_snapshot(site.site_id, site.projection, radius_km=max(2.0, min(100.0, float(radius_km))))
+
+
+@app.get("/api/live-signals")
+async def get_live_signals(site_id: Optional[str] = None, refresh: bool = False):
+    _touch()
+    sid = (site_id or rt.registry.active_site_id).strip()
+    if rt.registry.get(sid) is None:
+        raise HTTPException(status_code=404, detail=f"Unknown site_id '{sid}'")
+    sig = await rt.refresh_live_signals(sid, force=bool(refresh))
+    return {
+        **sig,
+        "coupled": rt.live_signals_enabled,
+    }
+
+
+@app.get("/api/sim/settings")
+async def get_sim_settings():
+    _touch()
+    return {
+        "live_signals_enabled": rt.live_signals_enabled,
+        "fmu": get_fmu_solver_settings(),
+    }
+
+
+@app.post("/api/sim/settings")
+async def update_sim_settings(req: SimSettingsPatch):
+    _touch()
+    async with rt.lock:
+        if req.live_signals_enabled is not None:
+            rt.live_signals_enabled = bool(req.live_signals_enabled)
+            if rt.live_signals_enabled:
+                sig = rt.live_signals_by_site.get(rt.site.site_id)
+                cw_c = ((sig or {}).get("hydrology") or {}).get("coupled_cw_supply_c")
+                if cw_c is not None:
+                    try:
+                        rt.site.apply_controls({"cw_supply_c": cw_c, "cw_supply_temp_c": cw_c})
+                    except Exception:
+                        pass
+        if req.fmu_modes:
+            for name, mode in req.fmu_modes.items():
+                set_fmu_solver_mode(name, mode)
+        await rt.execute_step(1.0, commit=False)
+        payload = rt.build_state_payload()
+    if rt.ws_clients:
+        await rt._broadcast_ws(payload)
+    return payload
 
 
 @app.websocket("/ws/telemetry")

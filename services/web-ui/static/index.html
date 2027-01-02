@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Gulf Coast Cyber — Industrial Co-Sim Digital Twin</title>
-  <link rel="stylesheet" href="/styles.css?v=1.5" />
+  <link rel="stylesheet" href="/styles.css?v=1.7" />
 </head>
 <body>
   <div id="canvas-3d"></div>
@@ -16,7 +16,7 @@
     <div class="boot-card">
       <div class="boot-pulse"></div>
       <div class="boot-title">Waking Industrial Physics Solvers…</div>
-      <div class="boot-sub">NVIDIA Warp 1.20 · pandapipes · CoolProp · 3 Native C FMUs · 7 Gulf Coast Facilities</div>
+      <div class="boot-sub">NVIDIA Warp 1.20 · pandapipes · CoolProp · 6 Native C FMUs · 7 Gulf Coast Facilities</div>
     </div>
   </div>
   <div id="drawer-backdrop" class="drawer-backdrop" style="display:none;"></div>
@@ -69,6 +69,12 @@
     <button id="btn-alarm-cue" class="pop-item"><span>🚨 Jump to Alarm Camera</span></button>
     <button id="btn-focus-3d" class="pop-item"><span>⛶ Focus 3D (Hide Panels)</span><span class="pop-state">OFF</span></button>
     <button id="btn-export-usd" class="pop-item"><span>⬇ Download OpenUSD (.usda)</span></button>
+    <div class="pop-divider"></div>
+    <div class="pop-head">⚙ Physics &amp; Live Signal Settings</div>
+    <button id="btn-toggle-live-signals" class="pop-item active" title="Couple live NOAA water temp &amp; ambient air baselines into plant telemetry">
+      <span>📡 Live Signal Coupling</span><span class="pop-state">ON</span>
+    </button>
+    <div id="fmu-mode-toggles" class="fmu-toggles-list"></div>
   </div>
 
   <!-- Desktop Sidebar Edge Collapse Tabs -->
@@ -167,6 +173,19 @@
       <div id="physics-cards" class="mini-grid"></div>
     </section>
 
+    <section class="card" id="live-signals-card" data-rtab="overview">
+      <div class="card-head-row">
+        <h3>📡 Live External Signals</h3>
+        <div class="live-sig-actions">
+          <span id="live-sig-badge" class="live-pill">LIVE</span>
+          <button id="btn-refresh-live" class="btn-subtle btn-xs" title="Force refresh NOAA, MISO &amp; Air Quality feeds">↻</button>
+        </div>
+      </div>
+      <div id="live-signals-body" class="live-sig-list">
+        <div class="note-box">Connecting to NOAA, MISO &amp; NWS feeds…</div>
+      </div>
+    </section>
+
     <section class="card" data-rtab="hydraulics" style="display:none;">
       <h3 id="pipes-title">pandapipes Trunks (Darcy-Weisbach)</h3>
       <table class="data-table">
@@ -253,6 +272,7 @@
       <div id="fleet-scenario-buttons" class="fleet-scen-btns"></div>
     </div>
     <div id="fleet-event-banner" class="fleet-event-banner" style="display:none;"></div>
+    <div id="fleet-live-strip" class="fleet-live-strip" style="display:none;"></div>
 
     <div id="fleet-map-wrap" class="fleet-map-wrap"></div>
     <div id="fleet-cards-grid" class="fleet-cards-grid"></div>
@@ -344,6 +364,6 @@
     <button id="btn-mob-tour" class="mob-dock-btn mob-dock-tour">🎬 Tour</button>
   </nav>
 
-  <script type="module" src="/app.js?v=1.5"></script>
+  <script type="module" src="/app.js?v=1.7"></script>
 </body>
 </html>

@@ -8,7 +8,7 @@ ExxonMobil Baton Rouge Refinery Tier-2 Equipment Skids (3 Skids · 30 DEXPI Sub-
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 try:
     from ht.hx import effectiveness_from_NTU  # type: ignore
@@ -151,19 +151,30 @@ class PCLA3Skid:
         self.slide_valve_pct: float = 64.0
         self.afterburn_fault: bool = False
 
-    def step(self, online: bool, fcc_bpcd: float) -> Dict[str, Any]:
-        regen_c = round(704.0 + (self.air_blower_pct - 84.0) * 1.4 + (72.0 if self.afterburn_fault else 0.0), 1)
-        riser_c = round(534.0 + (self.slide_valve_pct - 64.0) * 0.6, 1)
-        afterburn = regen_c >= 755.0
+    def step(self, online: bool, fcc_bpcd: float, fmu_out: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if fmu_out:
+            regen_c = round(max(float(fmu_out.get("regen_bed_temp_c", 704.0)), float(fmu_out.get("cyclone_temp_c", 711.0))), 1)
+            riser_c = round(float(fmu_out.get("riser_temp_c", 534.0)), 1)
+            afterburn = bool(fmu_out.get("afterburn_alarm", regen_c >= 755.0))
+            coke_wt = round(float(fmu_out.get("coke_on_cat_wt_pct", 0.18)), 3)
+            gaso_pct = round(float(fmu_out.get("gasoline_yield_pct", 54.2)), 1)
+            relief = round(float(fmu_out.get("flue_relief_mscfh", 0.0)), 1)
+            fmu_mode = fmu_out.get("mode", "Compiled C FCCURiserRegen.fmu")
+        else:
+            regen_c = round(704.0 + (self.air_blower_pct - 84.0) * 1.4 + (72.0 if self.afterburn_fault else 0.0), 1)
+            riser_c = round(534.0 + (self.slide_valve_pct - 64.0) * 0.6, 1)
+            afterburn = regen_c >= 755.0
+            coke_wt, gaso_pct = 0.18, 54.2
+            relief = round(82.0 if afterburn else 0.0, 1)
+            fmu_mode = "FCC Regenerator Afterburn"
         dp_slide = round(0.45 - (0.52 if self.slide_valve_pct < 25.0 else 0.0), 2)
         dp_alarm = dp_slide < 0.05
-        relief = round(82.0 if afterburn else 0.0, 1)
 
         eq: List[Dict[str, Any]] = [
             {"tag": "P-301", "name": "VGO Feed Charge Pump", "dexpi_class": "Pump", "status": "RUN" if online else "STOP", "primary": f"{fcc_bpcd / 1000:.0f}k BPCD", "alarm": False, "alarm_reason": "", "metrics": {"bpcd": round(fcc_bpcd, 0)}},
             {"tag": "SLV-301", "name": "Regenerated Cat Slide Valve", "dexpi_class": "ControlValve", "status": "REV FLOW!" if dp_alarm else "RUN", "primary": f"{self.slide_valve_pct:.0f}% · ΔP {dp_slide}b", "alarm": dp_alarm, "alarm_reason": f"Slide-valve ΔP {dp_slide} bar — catalyst reversal risk!" if dp_alarm else "", "metrics": {"pos_pct": round(self.slide_valve_pct, 1), "dp_bar": dp_slide}},
             {"tag": "R-301", "name": "FCC Riser Reactor", "dexpi_class": "Reactor", "status": "RUN" if online else "STOP", "primary": f"Riser {riser_c}°C", "alarm": False, "alarm_reason": "", "metrics": {"riser_c": riser_c}},
-            {"tag": "REG-301", "name": "Catalyst Regenerator", "dexpi_class": "Vessel", "status": "AFTERBURN!" if afterburn else "RUN", "primary": f"{regen_c}°C (755 max)", "alarm": afterburn, "alarm_reason": f"PCLA-3 regenerator CO afterburn ({regen_c}°C > 755°C)!" if afterburn else "", "metrics": {"temp_c": regen_c, "limit_c": 755.0}},
+            {"tag": "REG-301", "name": "Catalyst Regenerator (C FMU)", "dexpi_class": "Vessel", "status": "AFTERBURN!" if afterburn else "RUN", "primary": f"{regen_c}°C (755 max)", "alarm": afterburn, "alarm_reason": f"PCLA-3 regenerator CO afterburn ({regen_c}°C > 755°C)!" if afterburn else "", "metrics": {"temp_c": regen_c, "limit_c": 755.0, "coke_wt_pct": coke_wt, "gasoline_yield_pct": gaso_pct, "solver": fmu_mode}},
             {"tag": "MAB-301", "name": "Main Air Blower", "dexpi_class": "Compressor", "status": "OVERDRIVE" if self.air_blower_pct > 96 else "RUN", "primary": f"{self.air_blower_pct:.0f}% load", "alarm": self.air_blower_pct > 96, "alarm_reason": f"MAB-301 excess air ({self.air_blower_pct:.0f}%)" if self.air_blower_pct > 96 else "", "metrics": {"load_pct": round(self.air_blower_pct, 1)}},
             {"tag": "T-301", "name": "FCC Main Fractionator", "dexpi_class": "Column", "status": "RUN" if online else "STOP", "primary": f"{fcc_bpcd * 0.54 / 1000:.0f}k Gaso", "alarm": False, "alarm_reason": "", "metrics": {"gasoline_bpcd": round(fcc_bpcd * 0.54, 0)}},
             {"tag": "WGC-301", "name": "Wet Gas Centrifugal Comp", "dexpi_class": "Compressor", "status": "RUN" if online else "STOP", "primary": "CR 4.2:1", "alarm": False, "alarm_reason": "", "metrics": {"ratio": 4.2}},
@@ -196,7 +207,7 @@ class PCLA3Skid:
             "short_name": "PCLA-3 FCCU",
             "skid_name": "PCLA-3 — 136k BPD Mega-FCCU Regenerator & Slide Valve Skid (10 Assets)",
             "default_tag": "REG-301",
-            "libraries": {"fcc": "Regenerator CO Afterburn", "interlock": "Slide-Valve ΔP", "comp": "Wet Gas Centrifugal"},
+            "libraries": {"fcc": fmu_mode, "interlock": "Slide-Valve ΔP", "comp": "Wet Gas Centrifugal"},
             "summary": {
                 "asset_count": len(eq),
                 "alarm_count": len(alarms),
@@ -335,10 +346,10 @@ class ExxonSkidManager:
         self.pcla3.reset()
         self.coker2.reset()
 
-    def step_all(self, offline_units: Set[str], unit_flows_bpcd: Dict[str, float], fmu_psla7: Dict[str, Any]):
+    def step_all(self, offline_units: Set[str], unit_flows_bpcd: Dict[str, float], fmu_psla7: Dict[str, Any], fmu_pcla3: Optional[Dict[str, Any]] = None):
         self.last_snapshots = {
             "PSLA-7": self.psla7.step("PSLA-7" not in offline_units, fmu_psla7),
-            "PCLA-3": self.pcla3.step("PCLA-3" not in offline_units, float(unit_flows_bpcd.get("PCLA-3", 136000.0))),
+            "PCLA-3": self.pcla3.step("PCLA-3" not in offline_units, float(unit_flows_bpcd.get("PCLA-3", 136000.0)), fmu_out=fmu_pcla3),
             "COKER-2": self.coker2.step("COKER-2" not in offline_units, float(unit_flows_bpcd.get("COKER-2", 127000.0))),
         }
 

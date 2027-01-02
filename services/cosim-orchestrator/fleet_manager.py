@@ -11,7 +11,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
+
+from core.ais_tracker import ais_tracker
+from core.live_signals import fetch_corridor_live_summary, Optional
 
 
 FLEET_CORRIDORS: List[Dict[str, Any]] = [
@@ -360,6 +363,10 @@ async def build_fleet_overview(rt: Any, cache_dir: Path) -> Dict[str, Any]:
             }
         )
 
+    corridor_live = await fetch_corridor_live_summary()
+    ais_corridor = ais_tracker.get_corridor_snapshot(limit=80)
+    corridor_live["ais_vessels_total"] = ais_corridor.get("total_vessels", 0)
+    corridor_live["ais_live"] = ais_corridor.get("live", False)
     return {
         "active_site_id": rt.registry.active_site_id,
         "site_count": len(sites_out),
@@ -367,6 +374,8 @@ async def build_fleet_overview(rt: Any, cache_dir: Path) -> Dict[str, Any]:
         "active_event": rt.active_fleet_event,
         "scenarios": FLEET_SCENARIOS,
         "corridors": FLEET_CORRIDORS,
+        "corridor_live_signals": corridor_live,
+        "ais_corridor": ais_corridor,
         "totals": {
             "facilities": len(sites_out),
             "units": total_units,

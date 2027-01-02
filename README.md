@@ -1,13 +1,13 @@
 # Gulf Coast Cyber — Multi-Site Industrial Digital Twin (`gcc-industrial-twin`)
 
 [![Facilities](https://img.shields.io/badge/Gulf_Coast_Corridor-7_Live_Facilities-0ea5e9?style=flat-square)](#7-facility-fleet-scorecard)
-[![Physics](https://img.shields.io/badge/Physics-NVIDIA_Warp_1.20_+_3_Native_FMUs-76b900?style=flat-square)](#realism-ledger-zero-hand-coded-process-equations)
+[![Physics](https://img.shields.io/badge/Physics-NVIDIA_Warp_1.20_+_6_Native_FMUs-76b900?style=flat-square)](#realism-ledger-zero-hand-coded-process-equations)
 [![Topology](https://img.shields.io/badge/Topology-OpenUSD_SimReady_+_224_DEXPI_Assets-6366f1?style=flat-square)](#architecture)
 [![OT Protocols](https://img.shields.io/badge/OT_Protocols-OPC--UA_%2B_Modbus%2FTCP_%2B_IDS-f97316?style=flat-square)](#cyber-physical-attack-lab--guided-demo-tour)
 [![MCP Native](https://img.shields.io/badge/MCP-Fleet_%2B_7_Per--Site_Servers-10b981?style=flat-square)](#connect-mcp-clients-per-site-isolation--fleet-comparison)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0_No_Claude-ef4444?style=flat-square)](LICENSE)
 
-A **physics-backed, multi-site OT/ICS cyber-physical digital twin** spanning **seven real TX–LA Gulf Coast industrial facilities** — combining **OpenUSD SimReady** topology, **compiled native C FMI 2.0 `.fmu` reactors & furnaces**, **real thermodynamic/hydraulic solvers** (`pandapipes`, `CoolProp`, `thermo`, `ht`, `fluids`), **NVIDIA Warp 3D dispersion PDEs**, live **OPC-UA & Modbus/TCP** gateways, **Physics-Residual IDS**, **28 thermal/CCTV camera loops**, and **8 Model Context Protocol (MCP) servers**.
+A **physics-backed, multi-site OT/ICS cyber-physical digital twin** spanning **seven real TX–LA Gulf Coast industrial facilities** — combining **OpenUSD SimReady** topology, **6 compiled native C FMI 2.0 `.fmu` reactors, crackers, LNG trains & furnaces** (with live `C FMU` ↔ `Algebraic` settings toggles), **4 zero-key live external data feeds** (NOAA River/Tide gauges, **Open Waters live AIS marine vessel tracking**, MISO bulk power grid load, and NWS/ambient air quality), **real thermodynamic/hydraulic solvers** (`pandapipes`, `CoolProp`, `thermo`, `ht`, `fluids`), **NVIDIA Warp 3D dispersion PDEs**, live **OPC-UA & Modbus/TCP** gateways, **Physics-Residual IDS**, **28 thermal/CCTV camera loops**, and **8 Model Context Protocol (MCP) servers**.
 
 Built **100% from non-NDA public data** (OpenStreetMap footprints, conformal `EPSG:3857` Esri satellite imagery, EIA/public process capacities). Runs locally on Apple Silicon (`arm64` Docker, Warp CPU) and deploys identically onto a **GCP NVIDIA L4 GPU VM** (`docker-compose.gcp-l4.yml`, Warp CUDA + PhysicsNeMo/Apollo CFD surrogates).
 

@@ -15,7 +15,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from core.site_base import SitePack
 from cyber_lab import CYBER_SCENARIOS, get_scenario_meta, send_modbus_coil, set_ot_spoof
-from fmu_runner import FMIUnitRunner
+from fmu_runner import FCCURiserRegenFMURunner, FMIUnitRunner
 from hydraulic_net import IndustrialHydraulicPlant
 from sensors_cameras import build_spatial_feeds
 from shared.usd_simready import build_simready_usda, summarize_simready_usda
@@ -49,6 +49,7 @@ class MotivaPortArthurSite(SitePack):
         self.edges = MOTIVA_EDGES
         self.plant: Optional[IndustrialHydraulicPlant] = None
         self.fmu = FMIUnitRunner(fmu_dir=fmu_dir)
+        self.fccu_fmu = FCCURiserRegenFMURunner(fmu_dir=fmu_dir)
         self.skids = MultiSkidManager()
         self.vps5_skid = self.skids.vps5
         self.last_fmu_state: Dict[str, Any] = {}
@@ -101,6 +102,18 @@ class MotivaPortArthurSite(SitePack):
             online=vps5_online,
         )
 
+        fccu_res = self.fccu_fmu.do_step(
+            current_time_s=sim_time_s,
+            dt_s=sim_dt_s,
+            vgo_feed_kbpd=self.plant.unit_flow_bpcd.get("FCCU-3", 89700.0) / 1000.0,
+            air_blower_pct=84.0 + (self.skids.fccu3.k301_air_pct - 100.0),
+            slide_valve_pct=self.skids.fccu3.sv301_pos_pct,
+            afterburn_fault=self.skids.fccu3.k301_air_pct >= 118.0,
+            ambient_temp_k=self.plant.ambient_temp_k,
+            online="FCCU-3" not in self.plant.offline_units,
+        )
+        self.last_fmu_state["fccu_riser_regen"] = fccu_res.get("fccu_riser_regen") or {}
+
         self.skids.step_all(
             offline_units=self.plant.offline_units,
             unit_flows=self.plant.unit_flow_bpcd,
@@ -113,6 +126,7 @@ class MotivaPortArthurSite(SitePack):
             sim_hours=sim_time_s / 3600.0,
             thermo=self.plant.last_thermo,
             heater_fmu=self.last_fmu_state.get("vps5_fired_heater") or {},
+            fccu_fmu=self.last_fmu_state.get("fccu_riser_regen") or {},
         )
 
         base_flare = (
@@ -154,6 +168,7 @@ class MotivaPortArthurSite(SitePack):
         assert self.plant is not None
         self.plant.reset_inventories()
         self.fmu.reset()
+        self.fccu_fmu.reset()
         self.skids.reset_all()
 
     def apply_controls(self, patch: Dict[str, Any]) -> Dict[str, Any]:

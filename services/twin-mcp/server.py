@@ -110,6 +110,8 @@ def _register_core_tools(server: FastMCP, pinned_site_id: Optional[str] = None, 
                 "steam": st.get("steam"),
                 "fmu": st.get("fmu"),
                 "vps5_fmu": (st.get("fmu") or {}).get("vps5_fired_heater"),
+                "live_signals": st.get("live_signals"),
+                "sim_settings": st.get("sim_settings"),
                 "plume_summary": {
                     k: (st.get("plume") or {}).get(k)
                     for k in ("solver", "device", "buoyancy_mode", "species", "color_hex", "erpg2_ppm", "max_conc_ppm", "plume_extent_m", "wind_ms", "wind_dir_deg")

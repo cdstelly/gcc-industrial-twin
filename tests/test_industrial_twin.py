@@ -967,6 +967,97 @@ def test_21_shell_geismar_and_exxon_baton_rouge_sites_and_mcp():
     post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
 
 
+def test_22_live_external_signals_and_fmu_mode_settings():
+    # 1. Verify live external signals on coastal site (Motiva Port Arthur) and river site (Exxon Baton Rouge)
+    sig_coastal = get_json(f"{BASE}/api/live-signals?site_id=motiva_port_arthur")
+    assert sig_coastal["hydrology"]["kind"] == "coastal"
+    assert sig_coastal["hydrology"]["tide_ft_mllw"] is not None
+    assert sig_coastal["power_grid"]["total_load_mw"] > 10000
+    assert "us_aqi" in sig_coastal["air_quality"]
+    assert "status" in sig_coastal["nws_alerts"]
+
+    sig_river = get_json(f"{BASE}/api/live-signals?site_id=exxon_baton_rouge")
+    assert sig_river["hydrology"]["kind"] == "river"
+    assert sig_river["hydrology"]["stage_ft"] is not None
+    assert sig_river["hydrology"]["coupled_cw_supply_c"] >= 20.0
+
+    # 2. Verify corridor_live_signals in Fleet Overview
+    fl = get_json(f"{BASE}/api/fleet/overview")
+    assert "corridor_live_signals" in fl
+    assert fl["corridor_live_signals"]["miso_load_mw"] > 10000
+
+    # 3. Verify Settings toggle: Native C FMU -> Fast Algebraic -> restore Native C FMU
+    st_alg = post_json(
+        f"{BASE}/api/sim/settings",
+        {"live_signals_enabled": False, "fmu_modes": {"VPS5HeaterCDU": "algebraic"}},
+        timeout=20,
+    )
+    assert st_alg["sim_settings"]["live_signals_enabled"] is False
+    assert st_alg["sim_settings"]["fmu"]["modes"]["VPS5HeaterCDU"] == "algebraic"
+    assert st_alg["fmu"]["vps5_fired_heater"]["solver_mode"] == "algebraic"
+
+    st_fmu = post_json(
+        f"{BASE}/api/sim/settings",
+        {"live_signals_enabled": True, "fmu_modes": {"VPS5HeaterCDU": "native_fmu"}},
+        timeout=20,
+    )
+    assert st_fmu["sim_settings"]["live_signals_enabled"] is True
+    assert st_fmu["sim_settings"]["fmu"]["modes"]["VPS5HeaterCDU"] == "native_fmu"
+    assert st_fmu["fmu"]["vps5_fired_heater"]["solver_mode"] == "native_fmu"
+
+
+def test_23_six_native_c_fmus_fccu_c3mr_shop_and_toggles():
+    # Verify all 6 compiled C FMUs are registered in /api/sim/settings
+    settings = get_json(f"{BASE}/api/sim/settings")
+    names = {c["name"] for c in settings["fmu"]["catalog"]}
+    for expected in ("VPS5HeaterCDU", "FCCURiserRegen", "C3MRLiquefaction", "EOReactorCSTR", "SHOPOligomerReactor", "EthaneCrackerFurnace"):
+        assert expected in names, f"Missing FMU {expected} in settings catalog"
+
+    # 1. ExxonMobil Baton Rouge FCCURiserRegen.fmu
+    sw_xom = post_json(f"{BASE}/api/sites/select", {"site_id": "exxon_baton_rouge"}, timeout=30)
+    fcc = sw_xom["state"]["fmu"]["fccu_riser_regen"]
+    assert fcc["solver_mode"] == "native_fmu"
+    assert 680.0 <= fcc["regen_bed_temp_c"] <= 740.0
+    assert fcc["gasoline_yield_pct"] > 45.0
+
+    # Flip FCCURiserRegen to algebraic & back
+    st_alg = post_json(f"{BASE}/api/sim/settings", {"fmu_modes": {"FCCURiserRegen": "algebraic"}}, timeout=20)
+    assert st_alg["fmu"]["fccu_riser_regen"]["solver_mode"] == "algebraic"
+    st_nat = post_json(f"{BASE}/api/sim/settings", {"fmu_modes": {"FCCURiserRegen": "native_fmu"}}, timeout=20)
+    assert st_nat["fmu"]["fccu_riser_regen"]["solver_mode"] == "native_fmu"
+
+    # 2. Sabine Pass LNG C3MRLiquefaction.fmu
+    sw_lng = post_json(f"{BASE}/api/sites/select", {"site_id": "sabine_pass_lng"}, timeout=30)
+    c3mr = sw_lng["state"]["fmu"]["c3mr_liquefaction"]
+    assert c3mr["solver_mode"] == "native_fmu"
+    assert c3mr["mche_out_c"] < -150.0
+    assert c3mr["surge_margin_pct"] > 5.0
+
+    # 3. Shell Geismar SHOPOligomerReactor.fmu (Schulz-Flory K)
+    sw_sh = post_json(f"{BASE}/api/sites/select", {"site_id": "shell_geismar"}, timeout=30)
+    shop = sw_sh["state"]["fmu"]["shop_oligomer"]
+    assert shop["solver_mode"] == "native_fmu"
+    assert 0.65 <= shop["schulz_flory_k"] <= 0.85
+    assert shop["c10_c14_selectivity_pct"] > 30.0
+
+    # Restore Motiva Port Arthur
+    post_json(f"{BASE}/api/sites/select", {"site_id": "motiva_port_arthur"}, timeout=30)
+    post_json(f"{BASE}/api/sim/clock", {"paused": False, "reset": True, "sim_speed": 60.0})
+
+
+def test_24_openwaters_live_ais_marine_traffic():
+    ais_site = get_json(f"{BASE}/api/ais/vessels?site_id=motiva_port_arthur")
+    assert "Open Waters AIS" in ais_site["source"]
+    assert "vessels" in ais_site and isinstance(ais_site["vessels"], list)
+    ais_corr = get_json(f"{BASE}/api/ais/vessels?site_id=corridor")
+    assert "total_vessels" in ais_corr and isinstance(ais_corr["vessels"], list)
+    st = get_json(f"{BASE}/api/sim/state")
+    assert st["live_signals"]["live_sources_total"] == 4
+    assert "ais" in st["live_signals"]
+    fl = get_json(f"{BASE}/api/fleet/overview")
+    assert "ais_corridor" in fl
+
+
 if __name__ == "__main__":
     tests = [
         test_01_health_and_solvers,
@@ -990,6 +1081,9 @@ if __name__ == "__main__":
         test_19_st_james_crude_hub_water_hammer_rttm_and_mcp,
         test_20_lake_charles_cracker_fmu_ldpe_decomp_and_mcp,
         test_21_shell_geismar_and_exxon_baton_rouge_sites_and_mcp,
+        test_22_live_external_signals_and_fmu_mode_settings,
+        test_23_six_native_c_fmus_fccu_c3mr_shop_and_toggles,
+        test_24_openwaters_live_ais_marine_traffic,
     ]
     for fn in tests:
         print(f"Running {fn.__name__}...", end=" ", flush=True)

@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from core.site_base import SitePack
 from cyber_lab import send_modbus_coil, set_ot_spoof
+from fmu_runner import SHOPOligomerFMURunner
 from shared.usd_simready import build_simready_usda, summarize_simready_usda
 from sites.shell_geismar.shell_engine import COOLPROP_OK, THERMO_OK, ShellGeismarEngine
 from sites.shell_geismar.shell_skids import ShellSkidManager
@@ -84,6 +85,8 @@ class ShellGeismarSite(SitePack):
         self.edges = SHELL_EDGES
         self.plant: Optional[ShellGeismarEngine] = None
         self.skids = ShellSkidManager()
+        self.shop_fmu = SHOPOligomerFMURunner(fmu_dir=fmu_dir)
+        self.last_shop_fmu: Dict[str, Any] = {}
 
     async def initialize(self, cache_dir: Path) -> None:
         self.geo = await load_shell_geospatial(cache_dir)
@@ -115,7 +118,20 @@ class ShellGeismarSite(SitePack):
                 eo_quench=self.skids.eo.quench_active,
             )
         fmu_eo = (self.plant.last_fmu or {}).get("eo_reactor") or {}
-        self.skids.step_all(self.plant.offline_units, self.plant.unit_flow_th, fmu_eo)
+        ao_feed = float(self.plant.unit_flow_th.get("SHOP-AO4", 52.0)) * (self.skids.ao4.fv401_pct / 78.0) if self.skids.ao4.xv401_open else 0.0
+        shop_res = self.shop_fmu.do_step(
+            current_time_s=sim_time_s,
+            dt_s=sim_dt_s,
+            ethylene_feed_th=ao_feed,
+            cw_flow_pct=self.skids.ao4.cw_flow_pct,
+            recycle_comp_pct=self.skids.ao4.k401_recycle_pct,
+            hx_fouling_rf=self.skids.ao4.e401_fouling,
+            exotherm_fault=self.skids.ao4.exotherm_fault,
+            cw_supply_c=self.plant.cw_supply_c,
+            online=("SHOP-AO4" not in self.plant.offline_units) and self.skids.ao4.xv401_open,
+        )
+        self.last_shop_fmu = shop_res.get("shop_oligomer") or {}
+        self.skids.step_all(self.plant.offline_units, self.plant.unit_flow_th, fmu_eo, fmu_ao4=self.last_shop_fmu)
 
         eo_sum = (self.skids.last_snapshots.get("EO-MEG-SHELL") or {}).get("summary") or {}
         ao_sum = (self.skids.last_snapshots.get("SHOP-AO4") or {}).get("summary") or {}
@@ -151,6 +167,7 @@ class ShellGeismarSite(SitePack):
     def reset(self) -> None:
         if self.plant:
             self.plant.reset()
+        self.shop_fmu.reset()
         self.skids.reset_all()
 
     def apply_controls(self, patch: Dict[str, Any]) -> Dict[str, Any]:
@@ -205,7 +222,12 @@ class ShellGeismarSite(SitePack):
         return {
             "hydraulics": self.plant.last_hydraulics,
             "thermo": {"thermo_available": THERMO_OK, "coolprop_available": COOLPROP_OK, "eos_model": self.plant.last_thermo.get("library")},
-            "fmu": {"loaded_fmus": [{"name": "EOReactorCSTR", "file": "EOReactorCSTR.fmu", "fmi_version": "2.0", "native_binary": True}]},
+            "fmu": {
+                "loaded_fmus": [
+                    {"name": "EOReactorCSTR", "file": "EOReactorCSTR.fmu", "fmi_version": "2.0", "native_binary": True},
+                    {"name": "SHOPOligomerReactor", "file": "SHOPOligomerReactor.fmu", "fmi_version": "2.0", "native_binary": True},
+                ]
+            },
         }
 
     def get_ui_schema(self) -> Dict[str, Any]:
@@ -426,6 +448,7 @@ class ShellGeismarSite(SitePack):
             base["utilities"] = {**base["utilities"], "flare_mscfh": round(bf + rel, 1)}
 
         base["unit_skids"] = self.skids.last_snapshots
+        base["fmu"] = {**(base.get("fmu") or {}), "shop_oligomer": self.last_shop_fmu}
         base["vps5_skid"] = self.skids.last_snapshots.get("SHOP-AO4") or {}
         base["sensor_feeds"] = self._build_spatial_feeds(base)
         base["site_ids_alerts"] = self._evaluate_site_ids_alerts(base)

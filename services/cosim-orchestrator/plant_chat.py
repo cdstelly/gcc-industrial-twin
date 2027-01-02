@@ -688,6 +688,32 @@ def _deterministic_answer(
             actions,
         )
 
+    # 5b. Live External Signals (NOAA River/Tide, MISO Power Grid, NWS Alerts, Air Quality & Open Waters AIS)
+    if any(k in ql for k in ("ais", "ship", "vessel", "tanker", "barge", "tug", "mmsi", "marine traffic", "river", "tide", "miso", "grid", "aqi", "air quality", "nws", "advisory", "live signal", "external signal", "water temp")):
+        ls = state.get("live_signals") or {}
+        hy = ls.get("hydrology") or {}
+        pg = ls.get("power_grid") or {}
+        aq = ls.get("air_quality") or {}
+        nw = ls.get("nws_alerts") or {}
+        ais = ls.get("ais") or {}
+        hydro_line = (
+            f"**{hy.get('waterway', 'River')}** (`{hy.get('gauge_id')}`): Stage `{hy.get('stage_ft')} ft`"
+            + (f" · Flow `{hy.get('flow_kcfs')} kcfs`" if hy.get("flow_kcfs") else "")
+            + f" · Water `{hy.get('water_temp_c')}°C` → CW Intake `{hy.get('coupled_cw_supply_c')}°C` · **{hy.get('marine_status')}**"
+            if hy.get("kind") == "river"
+            else f"**{hy.get('waterway', 'Channel')}** (`NOAA {hy.get('station_id')}`): Tide `{hy.get('tide_ft_mllw')} ft MLLW` · Water `{hy.get('water_temp_c')}°C` → CW `{hy.get('coupled_cw_supply_c')}°C` · **{hy.get('marine_status')}**"
+        )
+        top_v = (ais.get("vessels") or [])[:3]
+        v_str = ", ".join(f"`{v['name']}` ({v['ship_type']}, {v['sog_kn']} kn, {v['dist_km']} km)" for v in top_v) if top_v else "Listening for transponders"
+        return (
+            f"**Live External Signals (`{ls.get('live_sources_ok', 0)}/{ls.get('live_sources_total', 4)}` Live · Coupling `{'ON' if ls.get('coupled') else 'OFF'}`):**\n"
+            f"- **NOAA Hydrology / Marine:** {hydro_line}\n"
+            f"- **Open Waters Live AIS (CC0-1.0):** `{ais.get('nearby_count', 0)}` vessels within `{ais.get('radius_km', 22)} km` (`{ais.get('corridor_total', 0)}` across TX–LA corridor, `{ais.get('moored_count', 0)}` moored) — Closest: {v_str}\n"
+            f"- **MISO Bulk Power Grid:** `{pg.get('total_load_mw', 0):,.0f} MW` total load · Natural Gas `{pg.get('natural_gas_pct', 0)}%` · Renewables `{pg.get('renewables_pct', 0)}%` · Stress **{pg.get('grid_stress', 'NORMAL')}** (`{pg.get('cogen_posture', 'BALANCED')}`)\n"
+            f"- **Ambient Air & NWS:** US AQI `{aq.get('us_aqi')}` ({aq.get('aqi_category')}) · PM2.5 `{aq.get('pm2_5_ug_m3')} µg/m³` · SO₂ `{aq.get('so2_ug_m3')} µg/m³` · Combined Fenceline `{ls.get('combined_fenceline_ppm', 0)} ppm` · NWS: **{nw.get('status', 'No Active Advisories')}**",
+            actions,
+        )
+
     # 6. OT / Modbus / OPC-UA / IDS / Spoof / Cyber Lab
     if any(k in ql for k in ("ids", "spoof", "fdi", "cyber", "attack", "mitre", "triage", "incident")):
         cyber = state.get("cyber_lab") or {}

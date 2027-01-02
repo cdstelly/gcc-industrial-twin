@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from core.site_base import SitePack
 from cyber_lab import send_modbus_coil, set_ot_spoof
+from fmu_runner import FCCURiserRegenFMURunner
 from shared.usd_simready import build_simready_usda, summarize_simready_usda
 from sites.exxon_baton_rouge.site_data import (
     XOM_EDGES,
@@ -84,6 +85,8 @@ class ExxonBatonRougeSite(SitePack):
         self.edges = XOM_EDGES
         self.plant: Optional[ExxonBatonRougeEngine] = None
         self.skids = ExxonSkidManager()
+        self.fccu_fmu = FCCURiserRegenFMURunner(fmu_dir=fmu_dir)
+        self.last_fccu_fmu: Dict[str, Any] = {}
 
     async def initialize(self, cache_dir: Path) -> None:
         self.geo = await load_xom_geospatial(cache_dir)
@@ -105,7 +108,18 @@ class ExxonBatonRougeSite(SitePack):
         for _ in range(max(1, n_sub)):
             self.plant.step(sub_dt, psla_target_k=self.skids.psla7.target_coil_k, psla_extra_fouling=self.skids.psla7.extra_fouling)
         fmu_p7 = (self.plant.last_fmu or {}).get("psla7_fired_heater") or {}
-        self.skids.step_all(self.plant.offline_units, self.plant.unit_flow_bpcd, fmu_p7)
+        fccu_res = self.fccu_fmu.do_step(
+            current_time_s=sim_time_s,
+            dt_s=sim_dt_s,
+            vgo_feed_kbpd=float(self.plant.unit_flow_bpcd.get("PCLA-3", 136000.0)) / 1000.0,
+            air_blower_pct=self.skids.pcla3.air_blower_pct,
+            slide_valve_pct=self.skids.pcla3.slide_valve_pct,
+            afterburn_fault=self.skids.pcla3.afterburn_fault,
+            ambient_temp_k=self.plant.ambient_temp_k,
+            online="PCLA-3" not in self.plant.offline_units,
+        )
+        self.last_fccu_fmu = fccu_res.get("fccu_riser_regen") or {}
+        self.skids.step_all(self.plant.offline_units, self.plant.unit_flow_bpcd, fmu_p7, fmu_pcla3=self.last_fccu_fmu)
 
         fcc_sum = (self.skids.last_snapshots.get("PCLA-3") or {}).get("summary") or {}
         cok_sum = (self.skids.last_snapshots.get("COKER-2") or {}).get("summary") or {}
@@ -139,6 +153,7 @@ class ExxonBatonRougeSite(SitePack):
     def reset(self) -> None:
         if self.plant:
             self.plant.reset()
+        self.fccu_fmu.reset()
         self.skids.reset_all()
 
     def apply_controls(self, patch: Dict[str, Any]) -> Dict[str, Any]:
@@ -189,7 +204,12 @@ class ExxonBatonRougeSite(SitePack):
         return {
             "hydraulics": self.plant.last_hydraulics,
             "thermo": {"thermo_available": THERMO_OK, "coolprop_available": COOLPROP_OK, "eos_model": self.plant.last_thermo.get("library")},
-            "fmu": {"loaded_fmus": [{"name": "VPS5HeaterCDU", "file": "VPS5HeaterCDU.fmu", "fmi_version": "2.0", "native_binary": True}]},
+            "fmu": {
+                "loaded_fmus": [
+                    {"name": "VPS5HeaterCDU", "file": "VPS5HeaterCDU.fmu", "fmi_version": "2.0", "native_binary": True},
+                    {"name": "FCCURiserRegen", "file": "FCCURiserRegen.fmu", "fmi_version": "2.0", "native_binary": True},
+                ]
+            },
         }
 
     def get_ui_schema(self) -> Dict[str, Any]:
@@ -405,6 +425,7 @@ class ExxonBatonRougeSite(SitePack):
             base["utilities"] = {**base["utilities"], "flare_mscfh": round(bf + rel, 1)}
 
         base["unit_skids"] = self.skids.last_snapshots
+        base["fmu"] = {**(base.get("fmu") or {}), "fccu_riser_regen": self.last_fccu_fmu}
         base["vps5_skid"] = self.skids.last_snapshots.get("PSLA-7") or {}
         base["sensor_feeds"] = self._build_spatial_feeds(base)
         base["site_ids_alerts"] = self._evaluate_site_ids_alerts(base)

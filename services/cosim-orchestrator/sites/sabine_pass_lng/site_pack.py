@@ -19,6 +19,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from core.site_base import SitePack
 from cyber_lab import send_modbus_coil, set_ot_spoof
+from fmu_runner import C3MRLiquefactionFMURunner
 from shared.usd_simready import build_simready_usda, summarize_simready_usda
 from sites.sabine_pass_lng.lng_engine import COOLPROP_OK, SabinePassLNGEngine
 from sites.sabine_pass_lng.lng_skids import SabineSkidManager
@@ -98,12 +99,15 @@ class SabinePassLNGSite(SitePack):
     fence_way_id = SABINE_FENCE_WAY_ID
     projection = SABINE_PROJECTION
 
-    def __init__(self):
+    def __init__(self, fmu_dir: str = "/app/fmus"):
         super().__init__()
+        self.fmu_dir = fmu_dir
         self.units = enriched_sabine_units()
         self.edges = SABINE_EDGES
         self.plant: Optional[SabinePassLNGEngine] = None
         self.skids = SabineSkidManager()
+        self.c3mr_fmu = C3MRLiquefactionFMURunner(fmu_dir=fmu_dir)
+        self.last_c3mr_fmu: Dict[str, Any] = {}
 
     async def initialize(self, cache_dir: Path) -> None:
         self.geo = await load_sabine_geospatial(cache_dir)
@@ -130,6 +134,20 @@ class SabinePassLNGSite(SitePack):
             self.plant.step(sub_dt)
 
         thermo = self.plant.last_thermo
+        if self.skids.train1.fv502_antisurge_auto:
+            self.skids.train1.fv502_pos_pct = 85.0 if self.skids.train1.k502_mr_speed_pct < 68.0 else 12.0
+        c3mr_res = self.c3mr_fmu.do_step(
+            current_time_s=sim_time_s,
+            dt_s=sim_dt_s,
+            feed_gas_mmscfd=self.plant.feed_gas_mmscfd / 6.0,
+            mr_comp_speed_pct=self.skids.train1.k502_mr_speed_pct,
+            mche_fouling_rf=self.skids.train1.e501_fouling_rf,
+            jt_valve_pct=self.skids.train1.fv501_jt_pos_pct,
+            antisurge_valve_pct=self.skids.train1.fv502_pos_pct,
+            ambient_temp_k=self.plant.ambient_temp_k,
+            online="TRAIN-1" not in self.plant.offline_units,
+        )
+        self.last_c3mr_fmu = c3mr_res.get("c3mr_liquefaction") or {}
         self.skids.step_all(
             offline_units=self.plant.offline_units,
             unit_flows_m3h=self.plant.unit_flow_m3h,
@@ -138,6 +156,7 @@ class SabinePassLNGSite(SitePack):
             target_subcool_c=self.plant.mr_subcool_c,
             base_bog_kg_s=float(self.plant.last_utilities.get("bog_rate_kg_s", 3.5)),
             tank_press_sp_bar=self.plant.tank_press_sp_bar,
+            c3mr_fmu=self.last_c3mr_fmu,
         )
 
         base_flare = (
@@ -180,6 +199,7 @@ class SabinePassLNGSite(SitePack):
     def reset(self) -> None:
         assert self.plant is not None
         self.plant.reset_inventories()
+        self.c3mr_fmu.reset()
         self.skids.reset_all()
 
     def apply_controls(self, patch: Dict[str, Any]) -> Dict[str, Any]:
@@ -255,7 +275,7 @@ class SabinePassLNGSite(SitePack):
         return {
             "hydraulics": self.plant.last_network_summary if self.plant else {},
             "thermo": {"coolprop_available": COOLPROP_OK, "model": "CoolProp Cryogenic Methane EOS"},
-            "fmu": {"fmpy_version": "cryo-skids", "loaded_fmus": []},
+            "fmu": {"fmpy_version": self.c3mr_fmu.fmpy_version, "loaded_fmus": self.c3mr_fmu.loaded_fmus},
         }
 
     def get_ui_schema(self) -> Dict[str, Any]:
@@ -604,7 +624,7 @@ class SabinePassLNGSite(SitePack):
                 "active_wind_dir_deg": wind_override_dir_deg if wind_override_dir_deg is not None else self.weather.get("wind_dir_deg", 165.0),
             },
             **snap,
-            "fmu": {},
+            "fmu": {"c3mr_liquefaction": self.last_c3mr_fmu},
             "plume": plume,
             "physicsnemo": physicsnemo,
             "history": history,

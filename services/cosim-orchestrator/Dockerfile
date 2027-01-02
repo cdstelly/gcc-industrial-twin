@@ -16,7 +16,10 @@ COPY services/cosim-orchestrator /app/
 RUN mkdir -p /app/data_cache /app/fmus \
     && python /app/fmu_src/build_fmu.py /app/fmus/VPS5HeaterCDU.fmu \
     && python /app/fmu_src/build_eo_fmu.py /app/fmus/EOReactorCSTR.fmu \
-    && python /app/fmu_src/build_cracker_fmu.py /app/fmus/EthaneCrackerFurnace.fmu
+    && python /app/fmu_src/build_cracker_fmu.py /app/fmus/EthaneCrackerFurnace.fmu \
+    && python /app/fmu_src/build_fccu_fmu.py /app/fmus/FCCURiserRegen.fmu \
+    && python /app/fmu_src/build_c3mr_fmu.py /app/fmus/C3MRLiquefaction.fmu \
+    && python /app/fmu_src/build_shop_fmu.py /app/fmus/SHOPOligomerReactor.fmu
 
 EXPOSE 8090
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8090"]

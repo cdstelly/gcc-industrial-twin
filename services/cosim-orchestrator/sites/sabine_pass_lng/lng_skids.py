@@ -15,7 +15,7 @@ Tier-2 Cryogenic Equipment Skids for Cheniere Sabine Pass LNG (3 Skids · 30 DEX
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 from fluids.control_valve import Cv_char_equal_percentage
 from ht.hx import effectiveness_from_NTU
@@ -42,7 +42,7 @@ class Train1LiquefactionSkid:
         self.fv502_antisurge_auto: bool = True
         self.fv502_pos_pct: float = 12.0
 
-    def step(self, *, online: bool, lng_m3h: float, rho_lng: float, cp_lng: float, target_subcool_c: float) -> Dict[str, Any]:
+    def step(self, *, online: bool, lng_m3h: float, rho_lng: float, cp_lng: float, target_subcool_c: float, c3mr_fmu: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         # Real `ht.hx.effectiveness_from_NTU` for MCHE cooling natural gas from -35°C down to -162°C
         ua_clean = 18.5e6  # W/K spiral-wound aluminum MCHE
         ua_eff = ua_clean / (1.0 + self.e501_fouling_rf * 1650.0) * max(0.25, self.k502_mr_speed_pct / 100.0)
@@ -53,8 +53,14 @@ class Train1LiquefactionSkid:
 
         t_precool_c = -35.0
         t_mr_cold_c = -168.0 + max(0.0, (92.0 - self.k502_mr_speed_pct) * 0.65)
-        mche_out_c = round(t_precool_c - eps * (t_precool_c - t_mr_cold_c), 1) if online else 20.0
-        mche_duty_mw = round((mdot * cp_lng * max(0.0, t_precool_c - mche_out_c)) / 1e6, 1) if online else 0.0
+        if c3mr_fmu:
+            mche_out_c = round(float(c3mr_fmu.get("mche_out_c", -161.5)), 1)
+            mche_duty_mw = round(float(c3mr_fmu.get("mche_duty_mw", 104.0)), 1)
+            fmu_mode = c3mr_fmu.get("mode", "Compiled C C3MRLiquefaction.fmu")
+        else:
+            mche_out_c = round(t_precool_c - eps * (t_precool_c - t_mr_cold_c), 1) if online else 20.0
+            mche_duty_mw = round((mdot * cp_lng * max(0.0, t_precool_c - mche_out_c)) / 1e6, 1) if online else 0.0
+            fmu_mode = "CoolProp Methane"
 
         # MR Compressor K-502 surge physics + ISA-75.01 valves
         fv501_cv = round(_isa_cv(self.fv501_jt_pos_pct, 920.0), 1)
@@ -92,7 +98,7 @@ class Train1LiquefactionSkid:
             "short_name": "TRAIN-1 MCHE",
             "skid_name": "TRAIN-1 5.0 MTPA C3MR Liquefaction Skid (10 Assets)",
             "default_tag": "E-501",
-            "libraries": {"hx": "ht.hx.effectiveness_from_NTU", "valves": "fluids.control_valve (ISA-75.01)", "eos": "CoolProp Methane"},
+            "libraries": {"hx": "ht.hx.effectiveness_from_NTU", "valves": "fluids.control_valve (ISA-75.01)", "fmu": fmu_mode},
             "summary": {
                 "asset_count": len(eq),
                 "alarm_count": len(alarms),
@@ -388,6 +394,7 @@ class SabineSkidManager:
         target_subcool_c: float,
         base_bog_kg_s: float,
         tank_press_sp_bar: float,
+        c3mr_fmu: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Dict[str, Any]]:
         self.last_snapshots = {
             "TRAIN-1": self.train1.step(
@@ -396,6 +403,7 @@ class SabineSkidManager:
                 rho_lng=rho_lng,
                 cp_lng=cp_lng,
                 target_subcool_c=target_subcool_c,
+                c3mr_fmu=c3mr_fmu,
             ),
             "BOG-1": self.bog1.step(
                 online="BOG-1" not in offline_units,

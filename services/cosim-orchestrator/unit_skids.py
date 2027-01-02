@@ -160,7 +160,7 @@ class FCCU3EquipmentSkid:
         if patch.get("pv302_pos_pct") is not None:
             self.pv302_pos_pct = max(5.0, min(100.0, float(patch["pv302_pos_pct"])))
 
-    def step(self, online: bool, flow_bpcd: float, ambient_k: float) -> Dict[str, Any]:
+    def step(self, online: bool, flow_bpcd: float, ambient_k: float, fccu_fmu: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         q_ratio = min(1.3, flow_bpcd / 89700.0) if online else 0.0
         q_m3_s = flow_bpcd * 0.158987294928 / 86400.0 if online else 0.0
         rho_vgo = 905.0
@@ -202,12 +202,17 @@ class FCCU3EquipmentSkid:
         exp_mw = round(11.4 * (self.k301_air_pct / 100.0) * (1.0 if online else 0.0), 1)
 
         t_preheat_f = round((t_preheat_k - 273.15) * 9.0 / 5.0 + 32.0, 0)
+        fmu_d = fccu_fmu or {}
+        fmu_mode = fmu_d.get("mode", "Riser/Regen Heat-Balance")
+        coke_wt = fmu_d.get("coke_on_cat_wt_pct", 0.18)
+        cyc_c = fmu_d.get("cyclone_temp_c", 711.0)
+        gaso_pct = fmu_d.get("gasoline_yield_pct", 54.2)
         equipment = [
             {"tag": "P-301", "name": "VGO Charge Pump", "dexpi_class": "CentrifugalPump", "status": "RUN" if online else "STOP", "alarm": False, "alarm_reason": "", "primary": f"{flow_bpcd/1000:.0f}k · 14b", "metrics": {"flow_bpcd": round(flow_bpcd, 0), "discharge_bar": 14.0 if online else 1.0, "isa75_cv": cv_p301}},
             {"tag": "E-301", "name": "VGO Feed Preheat HX", "dexpi_class": "ShellAndTubeHeatExchanger", "status": "ALARM" if self.e301_fouling_rf >= 0.0015 else ("RUN" if online else "IDLE"), "alarm": self.e301_fouling_rf >= 0.0015, "alarm_reason": "VGO Preheat Fouling" if self.e301_fouling_rf >= 0.0015 else "", "primary": f"{t_preheat_f:.0f}°F · {e301_mw:.0f}MW", "metrics": {"t_out_f": t_preheat_f, "duty_mw": e301_mw, "u_eff_w_m2k": round(u_eff, 1), "fouling_rf": round(self.e301_fouling_rf, 5), "solver": "ht.hx.effectiveness_from_NTU"}},
             {"tag": "SV-301", "name": "Regen Catalyst Slide Valve", "dexpi_class": "SlideValve", "status": "ALARM" if cat_reversal else ("RUN" if online else "CLOSED"), "alarm": cat_reversal, "alarm_reason": "Low Catalyst ΔP / Reversal Risk!" if cat_reversal else "", "primary": f"{self.sv301_pos_pct:.0f}% · {cat_circ_t_min}t/m", "metrics": {"position_pct": self.sv301_pos_pct, "cat_circ_t_min": cat_circ_t_min, "cat_reversal_alarm": cat_reversal}},
-            {"tag": "R-301", "name": "FCC Riser Reactor", "dexpi_class": "CatalyticReactor", "status": "ALARM" if riser_temp_f >= 1030 else ("RUN" if online else "HOLD"), "alarm": riser_temp_f >= 1030, "alarm_reason": f"High Riser Temp ({riser_temp_f}°F)" if riser_temp_f >= 1030 else "", "primary": f"{riser_temp_f:.0f}°F · {frac_bar:.2f}b", "metrics": {"riser_out_f": riser_temp_f, "pressure_bar": frac_bar, "conversion_pct": round(74.5 + (riser_temp_f - 975.0) * 0.06, 1) if online else 0.0}},
-            {"tag": "REG-301", "name": "Catalyst Regenerator", "dexpi_class": "FluidizedBedRegenerator", "status": "AFTERBURN!" if afterburn_alarm else ("RUN" if online else "HOLD"), "alarm": afterburn_alarm, "alarm_reason": f"REGENERATOR AFTERBURN ({regen_temp_f}°F > 1375°F)!" if afterburn_alarm else "", "primary": f"{regen_temp_f:.0f}°F", "metrics": {"dense_bed_f": regen_temp_f, "flue_o2_pct": round(max(0.2, 2.1 + (self.k301_air_pct - 100.0) * 0.08), 2), "afterburn": afterburn_alarm}},
+            {"tag": "R-301", "name": "FCC Riser Reactor", "dexpi_class": "CatalyticReactor", "status": "ALARM" if riser_temp_f >= 1030 else ("RUN" if online else "HOLD"), "alarm": riser_temp_f >= 1030, "alarm_reason": f"High Riser Temp ({riser_temp_f}°F)" if riser_temp_f >= 1030 else "", "primary": f"{riser_temp_f:.0f}°F · {frac_bar:.2f}b", "metrics": {"riser_out_f": riser_temp_f, "pressure_bar": frac_bar, "gasoline_yield_pct": gaso_pct, "conversion_pct": round(74.5 + (riser_temp_f - 975.0) * 0.06, 1) if online else 0.0}},
+            {"tag": "REG-301", "name": "Catalyst Regenerator (C FMU)", "dexpi_class": "FluidizedBedRegenerator", "status": "AFTERBURN!" if afterburn_alarm else ("RUN" if online else "HOLD"), "alarm": afterburn_alarm, "alarm_reason": f"REGENERATOR AFTERBURN ({regen_temp_f}°F > 1375°F)!" if afterburn_alarm else "", "primary": f"{regen_temp_f:.0f}°F", "metrics": {"dense_bed_f": regen_temp_f, "cyclone_c": cyc_c, "coke_wt_pct": coke_wt, "flue_o2_pct": round(max(0.2, 2.1 + (self.k301_air_pct - 100.0) * 0.08), 2), "afterburn": afterburn_alarm, "solver": fmu_mode}},
             {"tag": "K-301", "name": "Main Air Blower", "dexpi_class": "CentrifugalCompressor", "status": "SURGE!" if k301_surge else ("RUN" if online else "STOP"), "alarm": k301_surge, "alarm_reason": f"Air Blower Surge ({surge_margin}%)" if k301_surge else "", "primary": f"{self.k301_air_pct:.0f}% · {k301_vib}mm/s", "metrics": {"speed_pct": self.k301_air_pct, "air_acfm": blower_acfm, "surge_margin_pct": surge_margin, "vibration_mm_s": k301_vib}},
             {"tag": "FV-302", "name": "Air Blower Snort/Anti-Surge", "dexpi_class": "ControlValve", "status": "AUTO" if self.fv302_auto else "MANUAL", "alarm": (not self.fv302_auto and self.fv302_pos_pct < 5.0 and k301_surge), "alarm_reason": "Snort Valve Pinned Closed" if (not self.fv302_auto and self.fv302_pos_pct < 5.0 and k301_surge) else "", "primary": f"{self.fv302_pos_pct:.0f}% ({'A' if self.fv302_auto else 'M'})", "metrics": {"position_pct": self.fv302_pos_pct, "mode": "AUTO" if self.fv302_auto else "MANUAL"}},
             {"tag": "EX-301", "name": "Flue Gas Power Recovery Expander", "dexpi_class": "GasExpander", "status": "RUN" if online else "STOP", "alarm": False, "alarm_reason": "", "primary": f"+{exp_mw} MW", "metrics": {"recovered_mw": exp_mw, "inlet_f": regen_temp_f}},
@@ -221,7 +226,7 @@ class FCCU3EquipmentSkid:
             "skid_name": "FCCU-3 Fluid Cat Cracker Skid (10 Assets)",
             "default_tag": "REG-301",
             "online": online,
-            "libraries": {"valves": "fluids.control_valve (ISA-75.01)", "heat_exchangers": "ht.hx.effectiveness_from_NTU", "reactor": "Riser/Regen Heat-Balance"},
+            "libraries": {"valves": "fluids.control_valve (ISA-75.01)", "heat_exchangers": "ht.hx.effectiveness_from_NTU", "reactor": fmu_mode},
             "controls": {
                 "sv301_pos_pct": self.sv301_pos_pct,
                 "k301_air_pct": self.k301_air_pct,
@@ -453,7 +458,7 @@ class HCU2EquipmentSkid:
         if patch.get("h2_purity_pct") is not None:
             self.h2_purity_pct = max(55.0, min(98.0, float(patch["h2_purity_pct"])))
 
-    def step(self, online: bool, flow_bpcd: float, ambient_k: float) -> Dict[str, Any]:
+    def step(self, online: bool, flow_bpcd: float, ambient_k: float, fccu_fmu: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         q_ratio = min(1.3, flow_bpcd / 62300.0) if online else 0.0
         q_m3_s = flow_bpcd * 0.158987294928 / 86400.0 if online else 0.0
         mdot = q_m3_s * 890.0
@@ -614,6 +619,7 @@ class MultiSkidManager:
         sim_hours: float,
         thermo: Dict[str, Any],
         heater_fmu: Dict[str, Any],
+        fccu_fmu: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Dict[str, Any]]:
         s_vps5 = attach_vps5_ui_metadata(
             self.vps5.step(
@@ -633,6 +639,7 @@ class MultiSkidManager:
             online="FCCU-3" not in offline_units,
             flow_bpcd=unit_flows.get("FCCU-3", 0.0),
             ambient_k=ambient_k,
+            fccu_fmu=fccu_fmu,
         )
         s_dcu2 = self.dcu2.step(
             online="DCU-2" not in offline_units,

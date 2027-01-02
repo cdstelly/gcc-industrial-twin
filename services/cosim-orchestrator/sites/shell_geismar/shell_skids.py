@@ -8,7 +8,7 @@ Shell Geismar Tier-2 Equipment Skids (3 Skids · 30 DEXPI Sub-Assets).
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 try:
     from ht.hx import effectiveness_from_NTU  # type: ignore
@@ -74,22 +74,35 @@ class ShopAO4Skid:
         self.exotherm_fault: bool = False
         self.xv401_open: bool = True
 
-    def step(self, online: bool, rate_th: float) -> Dict[str, Any]:
+    def step(self, online: bool, rate_th: float, fmu_out: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         eff_rate = rate_th * (self.fv401_pct / 78.0) if (online and self.xv401_open) else 0.0
         ntu = max(0.25, 2.4 * (self.cw_flow_pct / 100.0) / (1.0 + self.e401_fouling * 1400.0))
         hx_e = _hx_eff(ntu)
-        rx_temp_c = round(95.0 + (1.0 - hx_e) * 48.0 + (58.0 if self.exotherm_fault else 0.0) + max(0.0, 90.0 - self.k401_recycle_pct) * 0.35, 1)
-        rx_press_bar = round(108.0 + (rx_temp_c - 95.0) * 0.38, 1)
-        psv_open = rx_press_bar >= 128.0
-        exotherm_alarm = rx_temp_c >= 135.0 or psv_open
+        if fmu_out:
+            rx_temp_c = round(float(fmu_out.get("rx_temp_c", 96.0)), 1)
+            rx_press_bar = round(float(fmu_out.get("rx_press_bar", 108.0)), 1)
+            sf_k = round(float(fmu_out.get("schulz_flory_k", 0.76)), 3)
+            c10_sel = round(float(fmu_out.get("c10_c14_selectivity_pct", 38.4)), 1)
+            lao_th = round(float(fmu_out.get("lao_prod_th", eff_rate * 0.94)), 1)
+            psv_open = rx_press_bar >= 128.0
+            exotherm_alarm = bool(fmu_out.get("exotherm_alarm", rx_temp_c >= 135.0 or psv_open))
+            relief_mscfh = round(float(fmu_out.get("relief_mscfh", 0.0)), 1)
+            fmu_mode = fmu_out.get("mode", "Compiled C SHOPOligomerReactor.fmu")
+        else:
+            rx_temp_c = round(95.0 + (1.0 - hx_e) * 48.0 + (58.0 if self.exotherm_fault else 0.0) + max(0.0, 90.0 - self.k401_recycle_pct) * 0.35, 1)
+            rx_press_bar = round(108.0 + (rx_temp_c - 95.0) * 0.38, 1)
+            sf_k, c10_sel, lao_th = 0.76, 38.4, round(eff_rate * 0.94, 1)
+            psv_open = rx_press_bar >= 128.0
+            exotherm_alarm = rx_temp_c >= 135.0 or psv_open
+            relief_mscfh = round(max(0.0, (rx_press_bar - 125.0) * 9.5), 1) if psv_open else 0.0
+            fmu_mode = "SHOP Ni-Catalyst Loop"
         cv401 = _valve_cv(eff_rate / 3600.0 / 0.68, 680.0, 3.2)
-        relief_mscfh = round(max(0.0, (rx_press_bar - 125.0) * 9.5), 1) if psv_open else 0.0
 
         eq: List[Dict[str, Any]] = [
             {"tag": "P-401A", "name": "Ethylene Charge Pump A", "dexpi_class": "Pump", "status": "RUN" if online else "STOP", "primary": f"{eff_rate:.1f} t/h", "alarm": False, "alarm_reason": "", "metrics": {"flow_th": round(eff_rate, 1), "head_bar": 112.0}},
             {"tag": "XV-401", "name": "SIS Feed Isolation Valve", "dexpi_class": "Valve", "status": "OPEN" if self.xv401_open else "CLOSED", "primary": "OPEN" if self.xv401_open else "TRIPPED", "alarm": not self.xv401_open, "alarm_reason": "SIS feed valve XV-401 closed" if not self.xv401_open else "", "metrics": {"open": self.xv401_open}},
             {"tag": "FV-401", "name": "Ethylene Flow Valve (ISA-75)", "dexpi_class": "ControlValve", "status": "RUN", "primary": f"{self.fv401_pct:.0f}% · Cv {cv401}", "alarm": False, "alarm_reason": "", "metrics": {"pos_pct": round(self.fv401_pct, 1), "isa75_cv": cv401}},
-            {"tag": "R-401", "name": "SHOP Ni-Catalyst Oligomer Reactor", "dexpi_class": "Reactor", "status": "EXOTHERM!" if exotherm_alarm else "RUN", "primary": f"{rx_temp_c}°C · {rx_press_bar}b", "alarm": exotherm_alarm, "alarm_reason": f"SHOP Ni-catalyst bed exotherm ({rx_temp_c}°C >= 135°C)!" if exotherm_alarm else "", "metrics": {"temp_c": rx_temp_c, "press_bar": rx_press_bar, "trip_c": 135.0}},
+            {"tag": "R-401", "name": "SHOP Ni-Catalyst Oligomer Reactor (C FMU)", "dexpi_class": "Reactor", "status": "EXOTHERM!" if exotherm_alarm else "RUN", "primary": f"{rx_temp_c}°C · K={sf_k}", "alarm": exotherm_alarm, "alarm_reason": f"SHOP Ni-catalyst bed exotherm ({rx_temp_c}°C >= 135°C)!" if exotherm_alarm else "", "metrics": {"temp_c": rx_temp_c, "press_bar": rx_press_bar, "schulz_flory_k": sf_k, "c10_c14_sel_pct": c10_sel, "lao_prod_th": lao_th, "trip_c": 135.0, "solver": fmu_mode}},
             {"tag": "E-401", "name": "Oligomerization Loop Cooler", "dexpi_class": "HeatExchanger", "status": "STARVED" if hx_e < 0.55 else "RUN", "primary": f"ε={hx_e} · CW {self.cw_flow_pct:.0f}%", "alarm": hx_e < 0.55, "alarm_reason": f"E-401 cooling water starved ({self.cw_flow_pct:.0f}%)" if hx_e < 0.55 else "", "metrics": {"effectiveness": hx_e, "cw_pct": round(self.cw_flow_pct, 1)}},
             {"tag": "C-401", "name": "C4–C20 Alpha Olefins Splitter", "dexpi_class": "Column", "status": "RUN" if online else "STOP", "primary": f"{eff_rate * 0.94:.1f} t/h", "alarm": False, "alarm_reason": "", "metrics": {"lao_th": round(eff_rate * 0.94, 1), "purity_pct": 99.4}},
             {"tag": "K-401", "name": "Unreacted C2 Recycle Compressor", "dexpi_class": "Compressor", "status": "LOW SPD" if self.k401_recycle_pct < 65 else "RUN", "primary": f"{self.k401_recycle_pct:.0f}% spd", "alarm": self.k401_recycle_pct < 65, "alarm_reason": f"K-401 recycle compressor slowed to {self.k401_recycle_pct:.0f}%" if self.k401_recycle_pct < 65 else "", "metrics": {"speed_pct": round(self.k401_recycle_pct, 1)}},
@@ -122,7 +135,7 @@ class ShopAO4Skid:
             "short_name": "SHOP-AO4",
             "skid_name": "SHOP-AO4 — 425 kt/yr Alpha Olefins Oligomerization Skid (10 Assets)",
             "default_tag": "R-401",
-            "libraries": {"hx": "ht.hx NTU/LMTD", "valves": "fluids ISA-75.01", "kinetics": "SHOP Ni-Catalyst Loop"},
+            "libraries": {"hx": "ht.hx NTU/LMTD", "valves": "fluids ISA-75.01", "kinetics": fmu_mode},
             "summary": {
                 "asset_count": len(eq),
                 "alarm_count": len(alarms),
@@ -363,9 +376,9 @@ class ShellSkidManager:
         self.eo.reset()
         self.dock.reset()
 
-    def step_all(self, offline_units: Set[str], unit_flows_th: Dict[str, float], fmu_eo: Dict[str, Any]):
+    def step_all(self, offline_units: Set[str], unit_flows_th: Dict[str, float], fmu_eo: Dict[str, Any], fmu_ao4: Optional[Dict[str, Any]] = None):
         self.last_snapshots = {
-            "SHOP-AO4": self.ao4.step("SHOP-AO4" not in offline_units, float(unit_flows_th.get("SHOP-AO4", 52.0))),
+            "SHOP-AO4": self.ao4.step("SHOP-AO4" not in offline_units, float(unit_flows_th.get("SHOP-AO4", 52.0)), fmu_out=fmu_ao4),
             "EO-MEG-SHELL": self.eo.step("EO-MEG-SHELL" not in offline_units, fmu_eo),
             "DOCK-SHELL": self.dock.step("DOCK-SHELL" not in offline_units, float(unit_flows_th.get("DOCK-SHELL", 120.0))),
         }
