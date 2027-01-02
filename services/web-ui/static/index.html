@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Gulf Coast Cyber — Industrial Co-Sim Digital Twin</title>
-  <link rel="stylesheet" href="/styles.css?v=1.7" />
+  <link rel="stylesheet" href="/styles.css?v=1.8" />
 </head>
 <body>
   <div id="canvas-3d"></div>
@@ -20,6 +20,16 @@
     </div>
   </div>
   <div id="drawer-backdrop" class="drawer-backdrop" style="display:none;"></div>
+
+  <!-- Idle Auto-Sleep Overlay (prevents forgotten tabs from keeping Cloud Run GPU awake) -->
+  <div id="idle-sleep-overlay" class="idle-sleep-overlay" style="display:none;">
+    <div class="idle-sleep-card">
+      <div class="idle-sleep-icon">💤</div>
+      <div class="idle-sleep-title">Session Paused to Save Cloud GPU</div>
+      <div id="idle-sleep-sub" class="idle-sleep-sub">Telemetry WebSocket paused after 5 min of inactivity so Cloud Run scales to zero ($0/hr).</div>
+      <button id="btn-resume-session" class="btn-accent">▶ Resume Live Twin</button>
+    </div>
+  </div>
 
   <header class="topbar" id="topbar">
     <div class="brand">
@@ -364,6 +374,6 @@
     <button id="btn-mob-tour" class="mob-dock-btn mob-dock-tour">🎬 Tour</button>
   </nav>
 
-  <script type="module" src="/app.js?v=1.7"></script>
+  <script type="module" src="/app.js?v=1.8"></script>
 </body>
 </html>

@@ -40,6 +40,7 @@ let tourActive = false;
 let tourIndex = 0;
 let tourAutoTimer = null;
 let tourBusy = false;
+let isIdleSlept = false;
 
 const fmt = (n) => Number(n ?? 0).toLocaleString("en-US");
 
@@ -1961,7 +1962,9 @@ async function openFleetModal() {
   document.getElementById("btn-toggle-fleet")?.classList.add("active");
   await refreshFleetOverview();
   if (fleetPollTimer) clearInterval(fleetPollTimer);
-  fleetPollTimer = setInterval(refreshFleetOverview, 3000);
+  fleetPollTimer = setInterval(() => {
+    if (!document.hidden && !isIdleSlept) refreshFleetOverview();
+  }, 3000);
 }
 
 function closeFleetModal() {
@@ -2704,34 +2707,109 @@ async function boot() {
     setTimeout(() => startGuidedTour(0), 600);
   }
 
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
-  ws.onmessage = (ev) => {
-    try {
-      if (isSwitchingSite) return;
-      const msg = JSON.parse(ev.data);
-      if (state.profile && msg.site_id && msg.site_id !== state.profile.site_id) {
-        isSwitchingSite = true;
-        fetch("/api/plant/profile")
-          .then((r) => r.json())
-          .then((prof) => {
-            state.profile = prof;
-            if (siteSel) siteSel.value = prof.site_id;
-            applySiteUISchema(prof);
-            buildSceneFromProfile(prof);
-            renderTelemetry(msg);
-          })
-          .finally(() => { isSwitchingSite = false; });
-      } else {
-        renderTelemetry(msg);
+  // Resilient WebSocket lifecycle with background-tab pause & 5-min idle auto-sleep
+  // (prevents forgotten browser tabs from keeping Cloud Run GPU awake!)
+  const IDLE_SLEEP_MS = 5 * 60 * 1000;
+  let activeWs = null;
+  let wsReconnectTimer = null;
+  let wsRetryCount = 0;
+  let lastUserActivityTs = Date.now();
+  const sleepOverlay = document.getElementById("idle-sleep-overlay");
+  const sleepSub = document.getElementById("idle-sleep-sub");
+
+  const disconnectTelemetryWS = () => {
+    if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+    if (activeWs) {
+      const old = activeWs;
+      activeWs = null;
+      old.onclose = null;
+      old.onerror = null;
+      try { old.close(); } catch {}
+    }
+  };
+
+  const enterIdleSleep = (reason = "Telemetry WebSocket paused after 5 min of inactivity so Cloud Run scales to zero ($0/hr).") => {
+    isIdleSlept = true;
+    disconnectTelemetryWS();
+    if (sleepSub) sleepSub.textContent = reason;
+    if (sleepOverlay) sleepOverlay.style.display = "flex";
+  };
+
+  const connectTelemetryWS = () => {
+    if (document.hidden || isIdleSlept || activeWs) return;
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
+    activeWs = ws;
+    ws.onopen = () => { wsRetryCount = 0; };
+    ws.onmessage = (ev) => {
+      try {
+        if (isSwitchingSite || document.hidden || isIdleSlept) return;
+        const msg = JSON.parse(ev.data);
+        if (state.profile && msg.site_id && msg.site_id !== state.profile.site_id) {
+          isSwitchingSite = true;
+          fetch("/api/plant/profile")
+            .then((r) => r.json())
+            .then((prof) => {
+              state.profile = prof;
+              if (siteSel) siteSel.value = prof.site_id;
+              applySiteUISchema(prof);
+              buildSceneFromProfile(prof);
+              renderTelemetry(msg);
+            })
+            .finally(() => { isSwitchingSite = false; });
+        } else {
+          renderTelemetry(msg);
+        }
+      } catch {}
+    };
+    ws.onclose = () => {
+      if (activeWs === ws) activeWs = null;
+      if (document.hidden || isIdleSlept) return;
+      wsRetryCount += 1;
+      if (wsRetryCount > 4) {
+        enterIdleSleep("Connection closed by server (scale-to-zero or deploy). Click Resume to reconnect.");
+        return;
       }
+      const delayMs = Math.min(30000, 2000 * Math.pow(2, wsRetryCount - 1));
+      wsReconnectTimer = setTimeout(connectTelemetryWS, delayMs);
+    };
+    ws.onerror = () => { try { ws.close(); } catch {} };
+  };
+
+  const resumeFromIdle = async () => {
+    isIdleSlept = false;
+    wsRetryCount = 0;
+    lastUserActivityTs = Date.now();
+    if (sleepOverlay) sleepOverlay.style.display = "none";
+    connectTelemetryWS();
+    try {
+      const st = await fetch("/api/sim/state").then((r) => r.json());
+      renderTelemetry(st);
     } catch {}
   };
-  ws.onclose = () => {
-    setInterval(async () => {
-      try { renderTelemetry(await fetch("/api/sim/state").then((r) => r.json())); } catch {}
-    }, 1000);
-  };
+
+  const noteActivity = () => { lastUserActivityTs = Date.now(); };
+  ["pointerdown", "keydown", "wheel", "touchstart", "input", "change"].forEach((evt) => {
+    window.addEventListener(evt, noteActivity, { passive: true });
+  });
+  document.getElementById("btn-resume-session")?.addEventListener("click", resumeFromIdle);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      disconnectTelemetryWS();
+    } else if (!isIdleSlept) {
+      lastUserActivityTs = Date.now();
+      connectTelemetryWS();
+    }
+  });
+  window.addEventListener("pagehide", disconnectTelemetryWS);
+  setInterval(() => {
+    if (isIdleSlept || document.hidden || tourAutoTimer) return;
+    if (Date.now() - lastUserActivityTs >= IDLE_SLEEP_MS) {
+      enterIdleSleep();
+    }
+  }, 15000);
+
+  connectTelemetryWS();
 }
 
 boot();
